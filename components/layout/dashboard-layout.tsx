@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useAuthStore } from "@/store/auth-store";
 import { Sidebar } from "./sidebar";
 import { Topbar } from "./topbar";
@@ -12,20 +12,22 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const { isAuthenticated, user } = useAuthStore();
   const [mounted, setMounted] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
     setMounted(true);
-    if (!isAuthenticated) {
+  }, []);
+
+  useEffect(() => {
+    if (mounted && !isAuthenticated) {
       router.push("/login");
     }
-  }, [isAuthenticated, router]);
+  }, [mounted, isAuthenticated, router]);
 
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
-  // Redirect 'user' role away from admin-only dashboard root
-  const pathname = typeof window !== "undefined" ? window.location.pathname : "";
+  // Redirect 'user' and 'staff' roles away from admin/manager-only dashboard root
   useEffect(() => {
     if (mounted && isAuthenticated && (user?.role === "user" || user?.role === "staff") && pathname === "/dashboard") {
       router.replace("/dashboard/schedule");

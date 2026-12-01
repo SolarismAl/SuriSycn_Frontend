@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Plus, Calendar, Clock, RefreshCw, Trash2, Tag, Building2, Edit, Loader2 } from "lucide-react";
 import * as Tooltip from "@radix-ui/react-tooltip";
 import rrulePlugin from "@fullcalendar/rrule";
-import { Download, Users, CheckCircle, XCircle, UserCheck, UserMinus, FileDown } from "lucide-react";
+import { Users, CheckCircle, XCircle, UserCheck, FileDown } from "lucide-react";
 
 import {
   Dialog,
@@ -27,16 +27,86 @@ import { api } from "@/lib/axios";
 import { toast } from "sonner";
 import { useAuthStore } from "@/store/auth-store";
 
+interface TaggedUser {
+  id: string;
+  first_name: string;
+  last_name: string;
+  pivot?: { status?: string };
+}
+
+interface ApiEvent {
+  id: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  is_meeting?: boolean;
+  is_reminder?: boolean;
+  department_id?: string | null;
+  description?: string | null;
+  recurrence?: string | null;
+  color?: string | null;
+  tagged_users?: TaggedUser[];
+  external_participants?: string[];
+}
+
+interface CalendarEventItem {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  is_meeting?: boolean;
+  is_reminder?: boolean;
+  department_id?: string | null;
+  description?: string | null;
+  tagged_users?: TaggedUser[];
+  backgroundColor: string;
+  borderColor: string;
+}
+
+interface DepartmentItem {
+  id: string;
+  name: string;
+}
+
+interface UserOption {
+  id: string;
+  first_name: string;
+  last_name: string;
+  email?: string;
+  role?: string;
+}
+
+interface CalendarEventApiLike {
+  id: string;
+  title: string;
+  startStr: string;
+  endStr: string;
+  start?: Date | null;
+  end?: Date | null;
+  backgroundColor?: string;
+  extendedProps?: {
+    is_meeting?: boolean;
+    is_reminder?: boolean;
+    department_id?: string | null;
+    description?: string | null;
+  };
+}
+
+function getApiErrorMessage(error: unknown, fallback: string): string {
+  const resMsg = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
+  if (resMsg) return resMsg;
+  return error instanceof Error ? error.message : fallback;
+}
+
 export default function SchedulePage() {
   const { user } = useAuthStore();
-  const canManageEvents = user?.role === "admin" || user?.role === "staff";
+  const canManageEvents = user?.role === "admin" || user?.role === "manager" || user?.role === "staff";
 
   const calendarRef = useRef<FullCalendar>(null);
-  
-  const [events, setEvents] = useState<any[]>([]);
 
-  const [departments, setDepartments] = useState<any[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
+  const [events, setEvents] = useState<CalendarEventItem[]>([]);
+  const [departments, setDepartments] = useState<DepartmentItem[]>([]);
+  const [users, setUsers] = useState<UserOption[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -46,10 +116,12 @@ export default function SchedulePage() {
         const eventsRes = await api.get("/events");
         const deptsRes = await api.get("/departments").catch(() => ({ data: { status: "error", data: [] } }));
         const usersRes = await api.get("/users").catch(() => ({ data: { status: "error", data: [] } }));
-        
+
         if (eventsRes.data?.status === "success") {
-          const eventsList = Array.isArray(eventsRes.data.data) ? eventsRes.data.data : (eventsRes.data.data.data || []);
-          const mappedEvents = eventsList.map((e: any) => ({
+          const eventsList: ApiEvent[] = Array.isArray(eventsRes.data.data)
+            ? eventsRes.data.data
+            : (eventsRes.data.data?.data || []);
+          const mappedEvents: CalendarEventItem[] = eventsList.map((e) => ({
             id: e.id,
             title: e.title,
             start: e.start_date,
@@ -103,7 +175,7 @@ export default function SchedulePage() {
 
   // View event modal state
   const [isViewModalOpen, setIsViewModalOpen] = useState(false);
-  const [selectedEvent, setSelectedEvent] = useState<any>(null);
+  const [selectedEvent, setSelectedEvent] = useState<ApiEvent | null>(null);
   const [isConfirmingDelete, setIsConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -115,10 +187,9 @@ export default function SchedulePage() {
     try {
       await api.post(`/events/${selectedEvent.id}/rsvp`, { status });
       toast.success(`RSVP updated to ${status}!`);
-      // Update local state
-      const updatedEvents = events.map(ev => {
+      const updatedEvents = events.map((ev) => {
         if (ev.id === selectedEvent.id) {
-          const updatedTaggedUsers = ev.tagged_users?.map((u: any) => {
+          const updatedTaggedUsers = ev.tagged_users?.map((u) => {
             if (u.id === user?.id) {
               return { ...u, pivot: { ...u.pivot, status } };
             }
@@ -129,9 +200,14 @@ export default function SchedulePage() {
         return ev;
       });
       setEvents(updatedEvents);
-      setSelectedEvent({ ...selectedEvent, tagged_users: selectedEvent.tagged_users.map((u: any) => u.id === user?.id ? { ...u, pivot: { ...u.pivot, status } } : u) });
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to update RSVP");
+      setSelectedEvent({
+        ...selectedEvent,
+        tagged_users: selectedEvent.tagged_users?.map((u) =>
+          u.id === user?.id ? { ...u, pivot: { ...u.pivot, status } } : u
+        ),
+      });
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, "Failed to update RSVP"));
     }
   };
 
@@ -146,14 +222,15 @@ export default function SchedulePage() {
       document.body.appendChild(link);
       link.click();
       link.parentNode?.removeChild(link);
+      window.URL.revokeObjectURL(url);
       toast.success("Event exported to calendar!");
-    } catch (error) {
+    } catch {
       toast.error("Failed to export event");
     }
   };
 
 
-  const handleDateClick = (arg: any) => {
+  const handleDateClick = (arg: { date: Date }) => {
     if (!canManageEvents) return;
     
     const d = arg.date;
@@ -209,7 +286,7 @@ export default function SchedulePage() {
     setNewEventColor(selectedEvent.color || "#3b82f6");
     setNewEventDepartmentId(selectedEvent.department_id || "");
     
-    setNewEventTaggedUsers(selectedEvent.tagged_users ? selectedEvent.tagged_users.map((u:any) => u.id) : []);
+    setNewEventTaggedUsers(selectedEvent.tagged_users ? selectedEvent.tagged_users.map((u) => u.id) : []);
     setNewEventExternalParticipants(selectedEvent.external_participants ? selectedEvent.external_participants.join(", ") : "");
     if (selectedEvent.is_reminder) setEventType("reminder");
     else if (selectedEvent.is_meeting) setEventType("meeting");
@@ -239,11 +316,11 @@ export default function SchedulePage() {
     }
 
     const start = new Date(year, month - 1, day, hours, minutes);
-    let end = new Date(endYear, endMonth - 1, endDay, endHours, endMinutes);
-    
-    // If end time is before start time (e.g. crossing midnight), add 1 day to end
+    const end = new Date(endYear, endMonth - 1, endDay, endHours, endMinutes);
+
     if (end < start) {
-      end = new Date(end.getTime() + 24 * 60 * 60 * 1000);
+      toast.error("End date/time must be after or equal to start date/time.");
+      return;
     }
 
     setIsSaving(true);
@@ -298,21 +375,21 @@ export default function SchedulePage() {
         setIsModalOpen(false);
         setEditingEventId(null);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error("Failed to save event", error);
-      toast.error(error.response?.data?.message || error.message || "Failed to save event");
+      toast.error(getApiErrorMessage(error, "Failed to save event"));
     } finally {
       setIsSaving(false);
     }
   };
 
-
-  const handleEventResize = async (arg: any) => {
+  const handleEventResize = async (arg: { event: CalendarEventApiLike; revert: () => void }) => {
     if (!canManageEvents) {
       arg.revert();
       toast.error("You don't have permission to modify events.");
       return;
     }
+    if (!arg.event.start) return;
     try {
       const payload = {
         start_date: arg.event.start.toISOString(),
@@ -320,20 +397,20 @@ export default function SchedulePage() {
       };
       await api.put(`/events/${arg.event.id}`, payload);
       toast.success("Event resized successfully!");
-      
-      const newEvents = events.map(e => e.id === arg.event.id ? { ...e, start: payload.start_date, end: payload.end_date } : e);
+
+      const newEvents = events.map((e) =>
+        e.id === arg.event.id ? { ...e, start: payload.start_date, end: payload.end_date } : e
+      );
       setEvents(newEvents);
-    } catch (error: any) {
+    } catch (error: unknown) {
       arg.revert();
-      toast.error(error.response?.data?.message || "Failed to update event");
+      toast.error(getApiErrorMessage(error, "Failed to update event"));
     }
   };
 
-  const handleSelect = (arg: any) => {
+  const handleSelect = (arg: { startStr: string; allDay: boolean; start: Date; end: Date }) => {
     if (!canManageEvents) return;
     const startStr = arg.startStr;
-    const endStr = arg.endStr;
-    
     const isAllDay = arg.allDay;
     
     setNewEventTitle("");
@@ -367,39 +444,37 @@ export default function SchedulePage() {
     calendarRef.current?.getApi().unselect();
   };
 
-  const renderEventContent = (eventInfo: any) => {
-    const isMeeting = eventInfo.event.extendedProps.is_meeting;
-    const isReminder = eventInfo.event.extendedProps.is_reminder;
-    const deptId = eventInfo.event.extendedProps.department_id;
+  const renderEventContent = (eventInfo: { event: CalendarEventApiLike; timeText: string }) => {
+    const isMeeting = eventInfo.event.extendedProps?.is_meeting;
+    const isReminder = eventInfo.event.extendedProps?.is_reminder;
+    const deptId = eventInfo.event.extendedProps?.department_id;
     const dept = departments.find(d => d.id === deptId)?.name;
-    
+
     return (
-      <Tooltip.Provider delayDuration={300}>
-        <Tooltip.Root>
-          <Tooltip.Trigger asChild>
-            <div className="flex flex-col w-full h-full p-1 overflow-hidden">
-              <div className="flex items-center gap-1 font-semibold text-xs truncate">
-                {isMeeting && <Users className="w-3 h-3 flex-shrink-0" />}
-                {isReminder && <Clock className="w-3 h-3 flex-shrink-0" />}
-                {!isMeeting && !isReminder && <Calendar className="w-3 h-3 flex-shrink-0" />}
-                <span className="truncate">{eventInfo.event.title}</span>
-              </div>
-              {dept && <div className="text-[10px] opacity-80 truncate">{dept}</div>}
-              {eventInfo.timeText && <div className="text-[10px] opacity-75">{eventInfo.timeText}</div>}
+      <Tooltip.Root>
+        <Tooltip.Trigger asChild>
+          <div className="flex flex-col w-full h-full p-1 overflow-hidden">
+            <div className="flex items-center gap-1 font-semibold text-xs truncate">
+              {isMeeting && <Users className="w-3 h-3 flex-shrink-0" />}
+              {isReminder && <Clock className="w-3 h-3 flex-shrink-0" />}
+              {!isMeeting && !isReminder && <Calendar className="w-3 h-3 flex-shrink-0" />}
+              <span className="truncate">{eventInfo.event.title}</span>
             </div>
-          </Tooltip.Trigger>
-          <Tooltip.Portal>
-            <Tooltip.Content className="z-50 max-w-xs rounded-lg bg-black/90 p-3 text-sm text-white shadow-xl dark:bg-white/90 dark:text-black" sideOffset={5}>
-               <p className="font-semibold mb-1">{eventInfo.event.title}</p>
-               <p className="text-xs opacity-80">{eventInfo.timeText}</p>
-               {eventInfo.event.extendedProps.description && (
-                  <p className="text-xs mt-2 opacity-90 line-clamp-3">{eventInfo.event.extendedProps.description}</p>
-               )}
-               <Tooltip.Arrow className="fill-black/90 dark:fill-white/90" />
-            </Tooltip.Content>
-          </Tooltip.Portal>
-        </Tooltip.Root>
-      </Tooltip.Provider>
+            {dept && <div className="text-[10px] opacity-80 truncate">{dept}</div>}
+            {eventInfo.timeText && <div className="text-[10px] opacity-75">{eventInfo.timeText}</div>}
+          </div>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="z-50 max-w-xs rounded-lg bg-black/90 p-3 text-sm text-white shadow-xl dark:bg-white/90 dark:text-black" sideOffset={5}>
+             <p className="font-semibold mb-1">{eventInfo.event.title}</p>
+             <p className="text-xs opacity-80">{eventInfo.timeText}</p>
+             {eventInfo.event.extendedProps?.description && (
+                <p className="text-xs mt-2 opacity-90 line-clamp-3">{eventInfo.event.extendedProps.description}</p>
+             )}
+             <Tooltip.Arrow className="fill-black/90 dark:fill-white/90" />
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
     );
   };
   
@@ -413,15 +488,33 @@ export default function SchedulePage() {
   
   const upcomingEvents = [...events].filter(ev => new Date(ev.start) > new Date()).sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime()).slice(0, 5);
 
-  const handleEventDrop = async (arg: any) => {
+  const handleEventDrop = async (arg: { event: CalendarEventApiLike; revert: () => void }) => {
     if (!canManageEvents) {
       arg.revert();
       toast.error("You don't have permission to modify events.");
       return;
     }
+    if (!arg.event.start) return;
+
+    try {
+      const payload = {
+        start_date: arg.event.start.toISOString(),
+        end_date: arg.event.end ? arg.event.end.toISOString() : arg.event.start.toISOString(),
+      };
+      await api.put(`/events/${arg.event.id}`, payload);
+      setEvents((prev) =>
+        prev.map((e) =>
+          e.id === arg.event.id ? { ...e, start: payload.start_date, end: payload.end_date } : e
+        )
+      );
+      toast.success("Event rescheduled successfully!");
+    } catch (error: unknown) {
+      arg.revert();
+      toast.error(getApiErrorMessage(error, "Failed to reschedule event"));
+    }
   };
 
-  const handleEventClick = async (arg: any) => {
+  const handleEventClick = async (arg: { event: CalendarEventApiLike }) => {
     try {
       const response = await api.get(`/events/${arg.event.id}`);
       if (response.data?.status === "success") {
@@ -459,15 +552,16 @@ export default function SchedulePage() {
       setIsConfirmingDelete(false);
       setSelectedEvent(null);
       toast.success("Event deleted successfully!");
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to delete event");
+    } catch (error: unknown) {
+      toast.error(getApiErrorMessage(error, "Failed to delete event"));
     } finally {
       setIsDeleting(false);
     }
   };
 
   return (
-    <div className="flex flex-col gap-6 w-full h-full">
+    <Tooltip.Provider delayDuration={300}>
+      <div className="flex flex-col gap-6 w-full h-full">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <motion.h1 
@@ -543,7 +637,22 @@ export default function SchedulePage() {
                 <p className="text-xs text-muted-foreground">No upcoming events.</p>
               ) : (
                 upcomingEvents.map(ev => (
-                  <div key={ev.id} onClick={() => handleEventClick({ event: ev })} className="flex flex-col gap-1 p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer transition-colors border border-transparent hover:border-black/5 dark:hover:border-white/5">
+                  <div
+                    key={ev.id}
+                    onClick={() =>
+                      handleEventClick({
+                        event: {
+                          id: ev.id,
+                          title: ev.title,
+                          startStr: ev.start,
+                          endStr: ev.end,
+                          backgroundColor: ev.backgroundColor,
+                          extendedProps: { is_meeting: ev.is_meeting },
+                        },
+                      })
+                    }
+                    className="flex flex-col gap-1 p-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer transition-colors border border-transparent hover:border-black/5 dark:hover:border-white/5"
+                  >
                     <div className="flex items-center gap-1.5 font-medium text-sm">
                       <div className="w-2 h-2 rounded-full" style={{ backgroundColor: ev.backgroundColor }}></div>
                       <span className="truncate">{ev.title}</span>
@@ -967,7 +1076,7 @@ export default function SchedulePage() {
                   <div className="w-full">
                     <p className="font-medium mb-2">My RSVP</p>
                     {(() => {
-                      const myTag = selectedEvent.tagged_users.find((u: any) => u.id === user?.id);
+                      const myTag = selectedEvent.tagged_users.find((u) => u.id === user?.id);
                       if (!myTag) return <p className="text-xs text-muted-foreground">You are not invited.</p>;
                       
                       const status = myTag.pivot?.status || 'pending';
@@ -996,15 +1105,15 @@ export default function SchedulePage() {
                     <div className="mb-3">
                       <p className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 font-semibold">Internal Users</p>
                       <div className="flex flex-col gap-1.5">
-                        {selectedEvent.tagged_users.map((user: any) => (
-                          <div key={user.id} className="flex items-center gap-2">
+                        {selectedEvent.tagged_users.map((taggedUser) => (
+                          <div key={taggedUser.id} className="flex items-center gap-2">
                             <div className="w-6 h-6 rounded-full bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300 flex items-center justify-center text-xs font-medium">
-                              {user.first_name?.charAt(0)}{user.last_name?.charAt(0)}
+                              {taggedUser.first_name?.charAt(0)}{taggedUser.last_name?.charAt(0)}
                             </div>
-                            <span className="text-sm flex-1">{user.first_name} {user.last_name}</span>
-                            {user.pivot?.status === 'going' && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">Going</span>}
-                            {user.pivot?.status === 'declined' && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400">Declined</span>}
-                            {(user.pivot?.status === 'pending' || !user.pivot?.status) && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-400">Pending</span>}
+                            <span className="text-sm flex-1">{taggedUser.first_name} {taggedUser.last_name}</span>
+                            {taggedUser.pivot?.status === 'going' && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400">Going</span>}
+                            {taggedUser.pivot?.status === 'declined' && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400">Declined</span>}
+                            {(taggedUser.pivot?.status === 'pending' || !taggedUser.pivot?.status) && <span className="text-[10px] px-1.5 py-0.5 rounded-sm bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-400">Pending</span>}
                           </div>
                         ))}
                       </div>
@@ -1062,6 +1171,7 @@ export default function SchedulePage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+      </div>
+    </Tooltip.Provider>
   );
 }

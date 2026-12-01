@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "motion/react";
+import { motion } from "motion/react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -29,7 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
-import { api, getAppUrl } from "@/lib/axios";
+import { api } from "@/lib/axios";
 import { toast } from "sonner";
 import { useAuthStore } from "@/store/auth-store";
 import { useRouter } from "next/navigation";
@@ -68,6 +68,9 @@ export default function DocumentsPage() {
   
   const [isSubmittingFolder, setIsSubmittingFolder] = useState(false);
   const [isSubmittingRename, setIsSubmittingRename] = useState(false);
+  const [isUploading, setIsUploading] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -84,7 +87,7 @@ export default function DocumentsPage() {
       if (res.data?.status === "success") {
         setDocuments(res.data.data);
       }
-    } catch (err) {
+    } catch {
       toast.error("Failed to load documents");
     } finally {
       setLoading(false);
@@ -94,6 +97,8 @@ export default function DocumentsPage() {
   useEffect(() => {
     if (user?.role === "admin" || user?.role === "manager") {
       fetchDocuments(currentFolderId);
+    } else if (user) {
+      setLoading(false);
     }
   }, [currentFolderId, user]);
 
@@ -110,7 +115,7 @@ export default function DocumentsPage() {
       setNewFolderOpen(false);
       setNewFolderName("");
       fetchDocuments(currentFolderId);
-    } catch (err) {
+    } catch {
       toast.error("Failed to create folder");
     } finally {
       setIsSubmittingFolder(false);
@@ -119,23 +124,24 @@ export default function DocumentsPage() {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isUploading) return;
 
     if (file.size > 10 * 1024 * 1024) {
       toast.error("File size exceeds 10MB limit");
+      if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
+    setIsUploading(true);
     try {
       toast.info("Uploading file...");
-      
-      // Convert to Base64 to bypass PHP built-in server multipart bug on Windows
+
       const reader = new FileReader();
       reader.readAsDataURL(file);
-      
+
       reader.onload = async () => {
         const base64Data = reader.result;
-        
+
         try {
           await api.post("/documents", {
             is_folder: false,
@@ -143,35 +149,67 @@ export default function DocumentsPage() {
             file_type: file.type,
             file_size: file.size,
             file_data: base64Data,
-            parent_id: currentFolderId || null
+            parent_id: currentFolderId || null,
           });
           toast.success("File uploaded successfully");
           fetchDocuments(currentFolderId);
-        } catch (err) {
-          toast.error("Failed to upload file");
+        } catch (err: unknown) {
+          const msg =
+            (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
+            "Failed to upload file";
+          toast.error(msg);
         } finally {
+          setIsUploading(false);
           if (fileInputRef.current) fileInputRef.current.value = "";
         }
       };
-      
+
       reader.onerror = () => {
         toast.error("Failed to read file");
+        setIsUploading(false);
         if (fileInputRef.current) fileInputRef.current.value = "";
       };
-    } catch (err) {
+    } catch {
       toast.error("Failed to process file");
+      setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
-  const handleDelete = async (id: string, name: string) => {
-    if (!confirm(`Are you sure you want to delete "${name}"?`)) return;
+  const handleDownload = async (file: DocumentItem) => {
     try {
-      await api.delete(`/documents/${id}`);
+      const response = await api.get(`/documents/${file.id}/download`, {
+        responseType: "blob",
+      });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement("a");
+      link.href = url;
+      link.setAttribute("download", file.name);
+      document.body.appendChild(link);
+      link.click();
+      link.parentNode?.removeChild(link);
+      window.URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Failed to download file");
+    }
+  };
+
+  const handleDelete = (id: string, name: string) => {
+    setDeleteTarget({ id, name });
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await api.delete(`/documents/${deleteTarget.id}`);
       toast.success("Deleted successfully");
+      setDeleteTarget(null);
       fetchDocuments(currentFolderId);
-    } catch (err) {
+    } catch {
       toast.error("Failed to delete");
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -184,7 +222,7 @@ export default function DocumentsPage() {
       setRenameOpen(false);
       setDocToRename(null);
       fetchDocuments(currentFolderId);
-    } catch (err) {
+    } catch {
       toast.error("Failed to rename");
     } finally {
       setIsSubmittingRename(false);
@@ -334,8 +372,7 @@ export default function DocumentsPage() {
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ delay: i * 0.05 }}
                 >
-                  <Card 
-                    onDoubleClick={() => enterFolder(folder)}
+                  <Card
                     className="p-4 border-black/5 dark:border-white/10 bg-white/60 dark:bg-black/40 backdrop-blur-3xl shadow-sm rounded-2xl hover:shadow-md transition-all cursor-pointer group flex items-center justify-between"
                   >
                     <div className="flex items-center gap-3 truncate pr-2 flex-1" onClick={() => enterFolder(folder)}>
@@ -346,7 +383,10 @@ export default function DocumentsPage() {
                       </div>
                     </div>
                     <DropdownMenu>
-                      <DropdownMenuTrigger className="flex shrink-0 h-8 w-8 items-center justify-center rounded-full opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/5 dark:hover:bg-white/5 outline-none">
+                      <DropdownMenuTrigger
+                        aria-label={`Folder actions for ${folder.name}`}
+                        className="flex shrink-0 h-8 w-8 items-center justify-center rounded-full opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity hover:bg-black/5 dark:hover:bg-white/5 outline-none"
+                      >
                         <MoreVertical className="h-4 w-4" />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-40 rounded-xl">
@@ -379,12 +419,15 @@ export default function DocumentsPage() {
                         {getIcon(file.type)}
                       </div>
                       <DropdownMenu>
-                        <DropdownMenuTrigger className="flex h-8 w-8 items-center justify-center rounded-full opacity-0 group-hover:opacity-100 transition-opacity hover:bg-black/5 dark:hover:bg-white/5 outline-none">
+                        <DropdownMenuTrigger
+                          aria-label={`File actions for ${file.name}`}
+                          className="flex h-8 w-8 items-center justify-center rounded-full opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity hover:bg-black/5 dark:hover:bg-white/5 outline-none"
+                        >
                           <MoreVertical className="h-4 w-4" />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-40 rounded-xl">
                           {file.url && (
-                            <DropdownMenuItem onClick={() => window.open(getAppUrl() + file.url, '_blank')} className="rounded-lg text-xs cursor-pointer gap-2">
+                            <DropdownMenuItem onClick={() => handleDownload(file)} className="rounded-lg text-xs cursor-pointer gap-2">
                               <Download className="w-3.5 h-3.5" /> Download
                             </DropdownMenuItem>
                           )}
@@ -450,6 +493,27 @@ export default function DocumentsPage() {
               ) : (
                 "Create"
               )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Confirmation Modal */}
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete Item</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete &quot;{deleteTarget?.name}&quot;? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)} disabled={isDeleting}>
+              Cancel
+            </Button>
+            <Button variant="destructive" onClick={confirmDelete} disabled={isDeleting}>
+              {isDeleting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+              Delete
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useTheme } from "next-themes";
 import { motion, AnimatePresence } from "motion/react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -49,17 +50,23 @@ const tabs: TabDef[] = [
 // ─── Profile Tab ──────────────────────────────────────────────────────────────
 
 function ProfileTab() {
-  const { user } = useAuthStore();
+  const { user, updateUser } = useAuthStore();
   const [firstName, setFirstName] = useState(user?.first_name ?? "");
   const [lastName, setLastName] = useState(user?.last_name ?? "");
   const [saving, setSaving] = useState(false);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
+    const trimmedFirst = firstName.trim();
+    const trimmedLast = lastName.trim();
+    if (!trimmedFirst || !trimmedLast) {
+      toast.error("First name and last name are required");
+      return;
+    }
     setSaving(true);
     try {
-      // Profile update endpoint — extend backend if needed
-      await api.patch("/me", { first_name: firstName, last_name: lastName });
+      await api.patch("/me", { first_name: trimmedFirst, last_name: trimmedLast });
+      updateUser({ first_name: trimmedFirst, last_name: trimmedLast });
       toast.success("Profile updated");
     } catch {
       toast.error("Failed to update profile");
@@ -197,6 +204,7 @@ function SecurityTab() {
           />
           <button
             type="button"
+            aria-label={show ? "Hide password" : "Show password"}
             onClick={onToggle}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
           >
@@ -274,12 +282,32 @@ function Toggle({ id, checked, onChange }: { id: string; checked: boolean; onCha
 }
 
 function NotificationsTab() {
-  const [prefs, setPrefs] = useState({
-    reservation_updates: true,
-    task_assignments: true,
-    announcements: true,
-    system_alerts: false,
+  const [prefs, setPrefs] = useState(() => {
+    const defaults = {
+      reservation_updates: true,
+      task_assignments: true,
+      announcements: true,
+      system_alerts: false,
+    };
+    if (typeof window === "undefined") return defaults;
+    try {
+      const saved = window.localStorage.getItem("surisync-notif-prefs");
+      return saved ? { ...defaults, ...JSON.parse(saved) } : defaults;
+    } catch {
+      return defaults;
+    }
   });
+
+  const updatePref = (key: keyof typeof prefs, value: boolean) => {
+    setPrefs((prev: typeof prefs) => {
+      const next = { ...prev, [key]: value };
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("surisync-notif-prefs", JSON.stringify(next));
+      }
+      toast.success("Notification preference saved");
+      return next;
+    });
+  };
 
   const items = [
     { key: "reservation_updates" as const, label: "Reservation Updates", desc: "When your reservation is approved or rejected" },
@@ -301,7 +329,7 @@ function NotificationsTab() {
             <Toggle
               id={`notif-${item.key}`}
               checked={prefs[item.key]}
-              onChange={(v) => setPrefs((p) => ({ ...p, [item.key]: v }))}
+              onChange={(v) => updatePref(item.key, v)}
             />
           </div>
         ))}
@@ -313,31 +341,50 @@ function NotificationsTab() {
 // ─── Appearance Tab ───────────────────────────────────────────────────────────
 
 function AppearanceTab() {
-  const [density, setDensity] = useState<"comfortable" | "compact">("comfortable");
+  const { theme, setTheme } = useTheme();
+  const [density, setDensity] = useState<"comfortable" | "compact">(() => {
+    if (typeof window === "undefined") return "comfortable";
+    const saved = window.localStorage.getItem("surisync-density");
+    return saved === "compact" ? "compact" : "comfortable";
+  });
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.density = density;
+    }
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("surisync-density", density);
+    }
+  }, [density]);
 
   return (
     <div className="flex flex-col gap-4">
       <Card className="p-6 rounded-2xl border-black/5 dark:border-white/10 bg-white/50 dark:bg-black/20 backdrop-blur-3xl shadow-sm">
         <h3 className="font-semibold text-base mb-5">Theme</h3>
         <p className="text-sm text-muted-foreground mb-4">
-          Use the <span className="font-medium text-foreground">theme toggle button</span> (bottom-right corner) to switch between light and dark mode.
+          Choose your preferred interface theme.
         </p>
         <div className="flex gap-3">
-          {["light", "dark", "system"].map((t) => (
-            <div
-              key={t}
-              className={`flex-1 flex flex-col items-center gap-2 p-3 rounded-xl border-2 cursor-default ${
-                t === "system" ? "border-blue-500 bg-blue-500/5" : "border-black/10 dark:border-white/10"
-              }`}
-            >
-              <div className={`w-10 h-7 rounded-lg ${
-                t === "light" ? "bg-white border border-black/10" :
-                t === "dark" ? "bg-neutral-900 border border-white/10" :
-                "bg-gradient-to-r from-white to-neutral-900 border border-black/10"
-              }`} />
-              <span className="text-xs font-medium capitalize">{t}</span>
-            </div>
-          ))}
+          {(["light", "dark", "system"] as const).map((t) => {
+            const active = (theme ?? "system") === t;
+            return (
+              <button
+                key={t}
+                type="button"
+                onClick={() => setTheme(t)}
+                className={`flex-1 flex flex-col items-center gap-2 p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                  active ? "border-blue-500 bg-blue-500/5" : "border-black/10 dark:border-white/10 hover:border-black/20 dark:hover:border-white/20"
+                }`}
+              >
+                <div className={`w-10 h-7 rounded-lg ${
+                  t === "light" ? "bg-white border border-black/10" :
+                  t === "dark" ? "bg-neutral-900 border border-white/10" :
+                  "bg-gradient-to-r from-white to-neutral-900 border border-black/10"
+                }`} />
+                <span className="text-xs font-medium capitalize">{t}</span>
+              </button>
+            );
+          })}
         </div>
       </Card>
 
@@ -348,6 +395,7 @@ function AppearanceTab() {
           {(["comfortable", "compact"] as const).map((d) => (
             <button
               key={d}
+              type="button"
               id={`density-${d}`}
               onClick={() => setDensity(d)}
               className={`flex-1 py-3 px-4 rounded-xl border-2 text-sm font-medium transition-all capitalize ${
@@ -370,12 +418,12 @@ function AppearanceTab() {
 export default function SettingsPage() {
   const { user } = useAuthStore();
   const isAdmin = user?.role === "admin";
-  const isStaff = user?.role === "staff";
+  const isStaffOrManager = user?.role === "staff" || user?.role === "manager";
   const [activeTab, setActiveTab] = useState<SettingsTab>("profile");
 
   const visibleTabs = tabs.filter((t) => {
     if (t.adminOnly) return isAdmin;
-    if (t.staffOrAdmin) return isAdmin || isStaff;
+    if (t.staffOrAdmin) return isAdmin || isStaffOrManager;
     return true;
   });
 

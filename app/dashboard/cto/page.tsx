@@ -1,8 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { format, parseISO, addDays, isAfter, differenceInMinutes, parse, isWeekend, startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay, subMonths, addMonths } from "date-fns";
-import { PlusCircle, Clock, CheckCircle2, XCircle, AlertCircle, Calendar, Loader2 } from "lucide-react";
+import { format, parseISO, addDays, isAfter, startOfDay, differenceInMinutes, parse, isWeekend, startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay, subMonths, addMonths } from "date-fns";
+import { PlusCircle, Clock, CheckCircle2, XCircle, AlertCircle, Calendar, Loader2, Pencil, Trash2 } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,55 +11,78 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAuthStore } from "@/store/auth-store";
-import { useCtoStore } from "@/store/cto-store";
+import { useCtoStore, type OfficeOrder, type CtoEntry } from "@/store/cto-store";
 import { api } from "@/lib/axios";
 import { toast } from "sonner";
 
-type OfficeOrder = {
-  id: string;
-  memo_number: string | null;
-  subject: string;
-  description: string | null;
-  date_issued: string;
-  valid_from: string;
-  valid_until: string;
-  is_active: boolean;
-  users?: { id: string; first_name: string; last_name: string }[];
-};
+function getErrorMessage(error: unknown, fallback: string): string {
+  return (error as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback;
+}
 
-type CtoEntry = {
-  id: string;
-  user_id: string;
-  office_order_id: string | null;
-  type: "earned" | "used";
-  date: string;
-  hours: string;
-  reason: string;
-  status: "pending" | "approved" | "rejected";
-  notes?: string;
-  created_at: string;
-  user?: {
-    first_name: string;
-    last_name: string;
-  };
-  office_order?: OfficeOrder;
-};
+function calculateNetDailyHours(startTime: string, endTime: string, breakMinutes = 0): number {
+  if (!startTime || !endTime) return 0;
+  try {
+    const start = parse(startTime.slice(0, 5), "HH:mm", new Date());
+    const end = parse(endTime.slice(0, 5), "HH:mm", new Date());
+    if (end <= start) return 0;
+    const netMinutes = Math.max(0, differenceInMinutes(end, start) - Math.max(0, breakMinutes));
+    return Number((netMinutes / 60).toFixed(2));
+  } catch {
+    return 0;
+  }
+}
 
-type CtoBalance = {
-  total_earned: string;
-  total_used: string;
-  available_balance: string;
-  pending_earned: string;
-  pending_used: string;
-};
+function calculateCtoPreview(startDate: string, endDate: string, dailyHours: number, isHoliday = false) {
+  if (!startDate || dailyHours <= 0) {
+    return { days: 0, workHours: 0, ctoHours: 0 };
+  }
+  try {
+    const start = parseISO(startDate);
+    const end = endDate ? parseISO(endDate) : start;
+    if (isAfter(start, end)) {
+      return { days: 0, workHours: 0, ctoHours: 0 };
+    }
+    let curr = start;
+    let days = 0;
+    let workHours = 0;
+    let ctoHours = 0;
+    while (curr <= end && days < 90) {
+      days++;
+      const multiplier = isWeekend(curr) || isHoliday ? 1.5 : 1.0;
+      workHours += dailyHours;
+      ctoHours += dailyHours * multiplier;
+      curr = addDays(curr, 1);
+    }
+    return {
+      days,
+      workHours: Number(workHours.toFixed(2)),
+      ctoHours: Number(ctoHours.toFixed(2)),
+    };
+  } catch {
+    return { days: 0, workHours: 0, ctoHours: 0 };
+  }
+}
+
+function isOrderValidOnDate(order: OfficeOrder, dateStr: string): boolean {
+  if (!order.is_active || !dateStr) return false;
+  try {
+    const d = startOfDay(parseISO(dateStr));
+    const from = startOfDay(parseISO(order.valid_from));
+    const until = startOfDay(parseISO(order.valid_until));
+    return d >= from && d <= until;
+  } catch {
+    return false;
+  }
+}
 
 export default function CTOPage() {
   const { user } = useAuthStore();
   const isAdminOrManager = user?.role === "admin" || user?.role === "manager";
 
-  const { cache, loading, fetchData } = useCtoStore();
-  const [users, setUsers] = useState<any[]>([]);
+  const { cache, loading, error: storeError, fetchData } = useCtoStore();
+  const [users, setUsers] = useState<{ id: string; first_name: string; last_name: string; role?: string }[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string>("all");
+  const [deletingOfficeOrderId, setDeletingOfficeOrderId] = useState<string | null>(null);
 
   const currentData = cache[selectedUserId];
   const entries = currentData?.entries || [];
@@ -73,11 +96,15 @@ export default function CTOPage() {
     endDate: "",
     startTime: "",
     endTime: "",
+    breakMinutes: "0",
     hours: "",
+    usedHours: "8",
     reason: "",
     isHoliday: false,
     office_order_id: "none",
   });
+  const [usedAllocationMode, setUsedAllocationMode] = useState<"auto" | "manual">("auto");
+  const [manualOrderHours, setManualOrderHours] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Admin approval modal
@@ -94,11 +121,20 @@ export default function CTOPage() {
   const [isOfficeOrderModalOpen, setIsOfficeOrderModalOpen] = useState(false);
   const [editingOfficeOrder, setEditingOfficeOrder] = useState<OfficeOrder | null>(null);
   const [officeOrderForm, setOfficeOrderForm] = useState({
-    memo_number: "", subject: "", description: "", 
-    date_issued: format(new Date(), "yyyy-MM-dd"), 
-    valid_from: format(new Date(), "yyyy-MM-dd"), 
-    valid_until: format(addDays(new Date(), 7), "yyyy-MM-dd"), 
-    is_active: true, user_ids: [] as string[]
+    memo_number: "",
+    subject: "",
+    description: "",
+    date_issued: format(new Date(), "yyyy-MM-dd"),
+    valid_from: format(new Date(), "yyyy-MM-dd"),
+    valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
+    ot_start_date: "",
+    ot_end_date: "",
+    ot_start_time: "",
+    ot_end_time: "",
+    break_minutes: "0",
+    is_holiday: false,
+    is_active: true,
+    user_ids: [] as string[],
   });
 
   const fetchOfficeOrders = async () => {
@@ -118,6 +154,7 @@ export default function CTOPage() {
 
   useEffect(() => {
     setCurrentPage(1);
+    setSelectedIds([]);
   }, [selectedUserId, activeTab]);
   useEffect(() => {
     if (isAdminOrManager) {
@@ -141,14 +178,20 @@ export default function CTOPage() {
   // Auto-calculate hours if start/end time is provided
   useEffect(() => {
     if (formData.startTime && formData.endTime) {
-      const start = parse(formData.startTime, 'HH:mm', new Date());
-      const end = parse(formData.endTime, 'HH:mm', new Date());
-      if (end > start) {
-        const diff = differenceInMinutes(end, start) / 60;
-        setFormData(prev => ({ ...prev, hours: diff.toFixed(2) }));
+      const net = calculateNetDailyHours(
+        formData.startTime,
+        formData.endTime,
+        Number(formData.breakMinutes || 0)
+      );
+      if (net > 0) {
+        setFormData((prev) => ({ ...prev, hours: net.toFixed(2) }));
       }
     }
-  }, [formData.startTime, formData.endTime]);
+  }, [formData.startTime, formData.endTime, formData.breakMinutes]);
+
+  const eligibleOrdersForUsed = officeOrders
+    .filter((oo) => isOrderValidOnDate(oo, formData.date))
+    .sort((a, b) => a.valid_until.localeCompare(b.valid_until));
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,35 +199,36 @@ export default function CTOPage() {
       toast.error("Please enter a valid number of hours");
       return;
     }
+    const perDayUsedHours = Number(formData.usedHours);
+    if (modalType === 'used' && (isNaN(perDayUsedHours) || perDayUsedHours < 0.5)) {
+      toast.error("Please enter valid Time Off hours (minimum 0.5 hrs)");
+      return;
+    }
     if (!formData.reason) {
       toast.error("Please provide a reason");
       return;
     }
-    if (formData.office_order_id === "none") {
-      toast.error("Please select an Office Order to charge this request to.");
+    if (modalType === 'earned' && formData.office_order_id === "none") {
+      toast.error("Please select an Office Order to charge this overtime log to.");
       return;
     }
 
-    if (formData.office_order_id !== "none") {
+    if (modalType === 'earned' && formData.office_order_id !== "none") {
       const selectedOO = officeOrders.find(oo => oo.id === formData.office_order_id);
       if (selectedOO) {
-        const selectedDate = parseISO(formData.date);
-        const validFrom = parseISO(selectedOO.valid_from);
-        const validUntil = parseISO(selectedOO.valid_until);
-        selectedDate.setHours(0,0,0,0);
-        validFrom.setHours(0,0,0,0);
-        validUntil.setHours(0,0,0,0);
-        
-        if (selectedDate < validFrom || selectedDate > validUntil) {
-          toast.error(`The selected start date must be between ${format(validFrom, 'MMM d, yyyy')} and ${format(validUntil, 'MMM d, yyyy')} for the selected Office Order.`);
+        const selectedDate = startOfDay(parseISO(formData.date));
+        const windowStart = startOfDay(parseISO(selectedOO.ot_start_date || selectedOO.valid_from));
+        const windowEnd = startOfDay(parseISO(selectedOO.ot_end_date || selectedOO.valid_until));
+
+        if (selectedDate < windowStart || selectedDate > windowEnd) {
+          toast.error(`The selected start date must be between ${format(windowStart, 'MMM d, yyyy')} and ${format(windowEnd, 'MMM d, yyyy')} for the selected Office Order.`);
           return;
         }
 
         if (formData.endDate) {
-          const selectedEndDate = parseISO(formData.endDate);
-          selectedEndDate.setHours(0,0,0,0);
-          if (selectedEndDate < validFrom || selectedEndDate > validUntil) {
-            toast.error(`The selected end date must be between ${format(validFrom, 'MMM d, yyyy')} and ${format(validUntil, 'MMM d, yyyy')} for the selected Office Order.`);
+          const selectedEndDate = startOfDay(parseISO(formData.endDate));
+          if (selectedEndDate < windowStart || selectedEndDate > windowEnd) {
+            toast.error(`The selected end date must be between ${format(windowStart, 'MMM d, yyyy')} and ${format(windowEnd, 'MMM d, yyyy')} for the selected Office Order.`);
             return;
           }
         }
@@ -194,7 +238,7 @@ export default function CTOPage() {
     try {
       setIsSubmitting(true);
 
-      const datesToSubmit = [];
+      const datesToSubmit: string[] = [];
       let curr = parseISO(formData.date);
       const end = formData.endDate ? parseISO(formData.endDate) : curr;
 
@@ -204,35 +248,132 @@ export default function CTOPage() {
         return;
       }
 
+      const todayStart = startOfDay(new Date());
+      if (modalType === "earned" && (isAfter(curr, todayStart) || isAfter(end, todayStart))) {
+        toast.error("Overtime earned dates cannot be in the future.");
+        setIsSubmitting(false);
+        return;
+      }
+
       while (!isAfter(curr, end)) {
         datesToSubmit.push(format(curr, "yyyy-MM-dd"));
         curr = addDays(curr, 1);
       }
 
-      for (const d of datesToSubmit) {
-        let submittedHours = modalType === 'used' ? "8" : formData.hours;
-        if (modalType === 'earned') {
-           const dayIsWeekend = isWeekend(parseISO(d));
-           if (dayIsWeekend || formData.isHoliday) {
-              submittedHours = String(Number(formData.hours) * 1.5);
-           }
+      if (modalType === 'earned') {
+        for (const d of datesToSubmit) {
+          let submittedHours = formData.hours;
+          const dayIsWeekend = isWeekend(parseISO(d));
+          if (dayIsWeekend || formData.isHoliday) {
+            submittedHours = String(Number((Number(formData.hours) * 1.5).toFixed(2)));
+          }
+
+          await api.post("/cto", {
+            type: 'earned',
+            date: d,
+            hours: submittedHours,
+            reason: formData.reason,
+            office_order_id: formData.office_order_id,
+          });
         }
-        
-        await api.post("/cto", {
-          type: modalType,
-          date: d,
-          hours: submittedHours,
-          reason: formData.reason,
-          office_order_id: formData.office_order_id !== "none" ? formData.office_order_id : null,
-        });
+      } else {
+        // Build per-day allocations for Request Time Off ('used')
+        const totalNeeded = Number((perDayUsedHours * datesToSubmit.length).toFixed(2));
+        const runningRemaining: Record<string, number> = {};
+        for (const oo of officeOrders) {
+          runningRemaining[oo.id] = Number(oo.user_balance?.available_hours ?? 0);
+        }
+
+        // Pre-validate manual allocation total if user picked manual mode
+        const manualPool: Record<string, number> = {};
+        if (usedAllocationMode === "manual") {
+          let manualSum = 0;
+          for (const [oid, hrsStr] of Object.entries(manualOrderHours)) {
+            const hrs = Number(hrsStr || 0);
+            if (hrs > 0) {
+              manualPool[oid] = Number(hrs.toFixed(2));
+              manualSum += hrs;
+            }
+          }
+          if (Math.abs(manualSum - totalNeeded) > 0.01) {
+            toast.error(`Selected Office Order hours (${manualSum.toFixed(2)} hrs) must equal total requested Time Off (${totalNeeded.toFixed(2)} hrs).`);
+            setIsSubmitting(false);
+            return;
+          }
+        }
+
+        for (const d of datesToSubmit) {
+          const dayAllocations: { office_order_id: string; hours: number }[] = [];
+          let dayRemaining = perDayUsedHours;
+
+          if (usedAllocationMode === "manual") {
+            for (const oo of eligibleOrdersForUsed) {
+              if (dayRemaining <= 0.001) break;
+              const poolLeft = manualPool[oo.id] ?? 0;
+              const balLeft = runningRemaining[oo.id] ?? 0;
+              const usable = Math.min(poolLeft, balLeft, dayRemaining);
+              if (usable > 0) {
+                const rounded = Number(usable.toFixed(2));
+                dayAllocations.push({ office_order_id: oo.id, hours: rounded });
+                manualPool[oo.id] = Number((poolLeft - rounded).toFixed(2));
+                runningRemaining[oo.id] = Number((balLeft - rounded).toFixed(2));
+                dayRemaining = Number((dayRemaining - rounded).toFixed(2));
+              }
+            }
+          } else {
+            // Auto FEFO across orders valid on date d
+            const dayOrders = officeOrders
+              .filter((oo) => isOrderValidOnDate(oo, d) && (runningRemaining[oo.id] ?? 0) > 0)
+              .sort((a, b) => a.valid_until.localeCompare(b.valid_until));
+
+            for (const oo of dayOrders) {
+              if (dayRemaining <= 0.001) break;
+              const balLeft = runningRemaining[oo.id] ?? 0;
+              const take = Math.min(balLeft, dayRemaining);
+              if (take > 0) {
+                const rounded = Number(take.toFixed(2));
+                dayAllocations.push({ office_order_id: oo.id, hours: rounded });
+                runningRemaining[oo.id] = Number((balLeft - rounded).toFixed(2));
+                dayRemaining = Number((dayRemaining - rounded).toFixed(2));
+              }
+            }
+          }
+
+          if (dayRemaining > 0.01) {
+            toast.error(`Insufficient approved CTO balance for ${format(parseISO(d), "MMM d, yyyy")} (short by ${dayRemaining.toFixed(2)} hrs).`);
+            setIsSubmitting(false);
+            return;
+          }
+
+          await api.post("/cto", {
+            type: 'used',
+            date: d,
+            hours: perDayUsedHours,
+            reason: formData.reason,
+            allocations: dayAllocations,
+          });
+        }
       }
 
       toast.success(datesToSubmit.length > 1 ? `Successfully submitted ${datesToSubmit.length} requests` : "Request submitted successfully");
       setIsModalOpen(false);
-      setFormData({ date: format(new Date(), "yyyy-MM-dd"), endDate: "", startTime: "", endTime: "", hours: "", reason: "", isHoliday: false, office_order_id: "none" });
+      setFormData({
+        date: format(new Date(), "yyyy-MM-dd"),
+        endDate: "",
+        startTime: "",
+        endTime: "",
+        breakMinutes: "0",
+        hours: "",
+        usedHours: "8",
+        reason: "",
+        isHoliday: false,
+        office_order_id: "none",
+      });
+      setManualOrderHours({});
       fetchData(selectedUserId, true);
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to submit request");
+      fetchOfficeOrders();
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Failed to submit request"));
     } finally {
       setIsSubmitting(false);
     }
@@ -250,8 +391,9 @@ export default function CTOPage() {
       toast.success(`Request ${status} successfully`);
       setIsReviewModalOpen(false);
       fetchData(selectedUserId, true);
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to update request");
+      fetchOfficeOrders();
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Failed to update request"));
     } finally {
       setIsSubmitting(false);
     }
@@ -271,8 +413,9 @@ export default function CTOPage() {
       setIsBulkReviewModalOpen(false);
       setSelectedIds([]);
       fetchData(selectedUserId, true);
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to bulk update requests");
+      fetchOfficeOrders();
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Failed to bulk update requests"));
     } finally {
       setIsSubmitting(false);
     }
@@ -330,33 +473,73 @@ export default function CTOPage() {
     if (officeOrderForm.user_ids.length === 0) return toast.error("Please assign at least one employee");
     if (isAfter(parseISO(officeOrderForm.valid_from), parseISO(officeOrderForm.valid_until))) return toast.error("Valid From must be before Valid Until");
 
+    if (officeOrderForm.ot_start_date && officeOrderForm.ot_end_date) {
+      if (isAfter(parseISO(officeOrderForm.ot_start_date), parseISO(officeOrderForm.ot_end_date))) {
+        return toast.error("OT End Date must be at or after OT Start Date");
+      }
+    }
+    if (officeOrderForm.ot_start_time && officeOrderForm.ot_end_time) {
+      if (calculateNetDailyHours(officeOrderForm.ot_start_time, officeOrderForm.ot_end_time, 0) <= 0) {
+        return toast.error("OT End Time must be after OT Start Time");
+      }
+    }
+
+    const payload = {
+      ...officeOrderForm,
+      ot_start_date: officeOrderForm.ot_start_date || null,
+      ot_end_date: officeOrderForm.ot_end_date || officeOrderForm.ot_start_date || null,
+      ot_start_time: officeOrderForm.ot_start_time || null,
+      ot_end_time: officeOrderForm.ot_end_time || null,
+      break_minutes: Number(officeOrderForm.break_minutes || 0),
+    };
+
     try {
       setIsSubmitting(true);
       if (editingOfficeOrder) {
-        await api.put(`/office-orders/${editingOfficeOrder.id}`, officeOrderForm);
+        await api.put(`/office-orders/${editingOfficeOrder.id}`, payload);
         toast.success("Office order updated successfully");
       } else {
-        await api.post("/office-orders", officeOrderForm);
+        await api.post("/office-orders", payload);
         toast.success("Office order created successfully");
       }
       setEditingOfficeOrder(null);
-      setOfficeOrderForm({ memo_number: "", subject: "", description: "", date_issued: format(new Date(), "yyyy-MM-dd"), valid_from: format(new Date(), "yyyy-MM-dd"), valid_until: format(addDays(new Date(), 7), "yyyy-MM-dd"), is_active: true, user_ids: [] });
+      setOfficeOrderForm({
+        memo_number: "",
+        subject: "",
+        description: "",
+        date_issued: format(new Date(), "yyyy-MM-dd"),
+        valid_from: format(new Date(), "yyyy-MM-dd"),
+        valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
+        ot_start_date: "",
+        ot_end_date: "",
+        ot_start_time: "",
+        ot_end_time: "",
+        break_minutes: "0",
+        is_holiday: false,
+        is_active: true,
+        user_ids: [],
+      });
       fetchOfficeOrders();
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to save office order");
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Failed to save office order"));
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleOfficeOrderDelete = async (id: string) => {
-    if (!confirm("Are you sure you want to delete this office order?")) return;
+  const handleOfficeOrderDelete = (id: string) => {
+    setDeletingOfficeOrderId(id);
+  };
+
+  const confirmOfficeOrderDelete = async () => {
+    if (!deletingOfficeOrderId) return;
     try {
-      await api.delete(`/office-orders/${id}`);
+      await api.delete(`/office-orders/${deletingOfficeOrderId}`);
       toast.success("Office order deleted successfully");
+      setDeletingOfficeOrderId(null);
       fetchOfficeOrders();
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to delete office order");
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Failed to delete office order"));
     }
   };
 
@@ -368,6 +551,17 @@ export default function CTOPage() {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      {storeError && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-600 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{storeError}</span>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => fetchData(selectedUserId, true)}>
+            Retry
+          </Button>
+        </div>
+      )}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Time Off (CTO)</h1>
@@ -401,7 +595,19 @@ export default function CTOPage() {
           </Button>
           <Button 
             variant="outline"
-            onClick={() => { setModalType("used"); setIsModalOpen(true); }}
+            onClick={() => {
+              setModalType("used");
+              setUsedAllocationMode("auto");
+              setManualOrderHours({});
+              setFormData((prev) => ({
+                ...prev,
+                date: format(new Date(), "yyyy-MM-dd"),
+                endDate: "",
+                usedHours: "8",
+                reason: "",
+              }));
+              setIsModalOpen(true);
+            }}
           >
             <Clock className="w-4 h-4 mr-2" />
             Request Time Off
@@ -534,15 +740,24 @@ export default function CTOPage() {
                   <tr>
                     {isAdminOrManager && (
                       <th className="px-4 py-3">
-                        <input 
-                          type="checkbox" 
+                        <input
+                          type="checkbox"
+                          aria-label="Select all pending entries on this page"
                           className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                          checked={filteredEntries.filter((e: CtoEntry) => e.status === 'pending').length > 0 && selectedIds.length === filteredEntries.filter((e: CtoEntry) => e.status === 'pending').length}
+                          checked={
+                            paginatedEntries.filter((e: CtoEntry) => e.status === 'pending').length > 0 &&
+                            paginatedEntries
+                              .filter((e: CtoEntry) => e.status === 'pending')
+                              .every((e: CtoEntry) => selectedIds.includes(e.id))
+                          }
                           onChange={(e) => {
+                            const pagePendingIds = paginatedEntries
+                              .filter((item: CtoEntry) => item.status === 'pending')
+                              .map((item: CtoEntry) => item.id);
                             if (e.target.checked) {
-                              setSelectedIds(filteredEntries.filter((e: CtoEntry) => e.status === 'pending').map((e: CtoEntry) => e.id));
+                              setSelectedIds(Array.from(new Set([...selectedIds, ...pagePendingIds])));
                             } else {
-                              setSelectedIds([]);
+                              setSelectedIds(selectedIds.filter((id) => !pagePendingIds.includes(id)));
                             }
                           }}
                         />
@@ -578,7 +793,7 @@ export default function CTOPage() {
                           )}
                         </td>
                       )}
-                      <td className="px-4 py-3 whitespace-nowrap align-top">{format(new Date(entry.date), "MMM d, yyyy")}</td>
+                      <td className="px-4 py-3 whitespace-nowrap align-top">{format(parseISO(entry.date), "MMM d, yyyy")}</td>
                       {isAdminOrManager && (
                         <td className="px-4 py-3 font-medium align-top">{entry.user?.first_name} {entry.user?.last_name}</td>
                       )}
@@ -587,14 +802,27 @@ export default function CTOPage() {
                       <td className="px-4 py-3 max-w-[300px] whitespace-normal break-words leading-relaxed align-top" title={entry.reason}>
                         {entry.type === 'used' ? (
                           <div className="flex flex-col gap-1.5">
-                            {entry.office_order && (
+                            {entry.allocations && entry.allocations.length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {entry.allocations.map((alloc) => (
+                                  <Badge
+                                    key={alloc.id}
+                                    variant="outline"
+                                    className="bg-muted/50 font-mono text-[10px]"
+                                    title={alloc.office_order?.subject}
+                                  >
+                                    {alloc.office_order?.memo_number || alloc.office_order?.subject || 'MEMO'} ({Number(alloc.hours)}h)
+                                  </Badge>
+                                ))}
+                              </div>
+                            ) : entry.office_order ? (
                               <div className="leading-tight">
                                 <Badge variant="outline" className="mr-1.5 mb-1 bg-muted/50 font-mono text-[10px]" title={entry.office_order.subject}>
                                   {entry.office_order.memo_number || 'MEMO'}
                                 </Badge>
                                 <span className="text-xs font-medium text-slate-700">{entry.office_order.subject}</span>
                               </div>
-                            )}
+                            ) : null}
                             <div className="text-sm p-2 border rounded-md bg-muted/20">{entry.reason}</div>
                           </div>
                         ) : (
@@ -684,17 +912,37 @@ export default function CTOPage() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-4 pt-4">
+              {modalType === 'earned' && (
               <div className="grid gap-2">
                 <Label>Charge to Office Order / Memorandum <span className="text-red-500">*</span></Label>
                 <Select 
                   value={formData.office_order_id === "none" ? undefined : formData.office_order_id} 
                   onValueChange={(val) => {
                     const selectedOrder = officeOrders.find(oo => oo.id === val);
-                    setFormData({
-                      ...formData, 
-                      office_order_id: val ?? "none",
-                      reason: selectedOrder && modalType === 'earned' ? selectedOrder.subject : formData.reason
-                    });
+                    if (selectedOrder) {
+                      const nextStartTime = selectedOrder.ot_start_time?.slice(0, 5) || "";
+                      const nextEndTime = selectedOrder.ot_end_time?.slice(0, 5) || "";
+                      const nextBreak = String(selectedOrder.break_minutes ?? 0);
+                      const nextDailyHours =
+                        nextStartTime && nextEndTime
+                          ? calculateNetDailyHours(nextStartTime, nextEndTime, Number(nextBreak))
+                          : 0;
+
+                      setFormData((prev) => ({
+                        ...prev,
+                        office_order_id: val ?? "none",
+                        reason: selectedOrder.subject || prev.reason,
+                        date: selectedOrder.ot_start_date ? selectedOrder.ot_start_date.split("T")[0] : prev.date,
+                        endDate: selectedOrder.ot_end_date ? selectedOrder.ot_end_date.split("T")[0] : "",
+                        startTime: nextStartTime,
+                        endTime: nextEndTime,
+                        breakMinutes: nextBreak,
+                        isHoliday: Boolean(selectedOrder.is_holiday),
+                        hours: nextDailyHours > 0 ? nextDailyHours.toFixed(2) : prev.hours,
+                      }));
+                    } else {
+                      setFormData((prev) => ({ ...prev, office_order_id: val ?? "none" }));
+                    }
                   }}
                   required
                 >
@@ -714,45 +962,48 @@ export default function CTOPage() {
                     </SelectValue>
                   </SelectTrigger>
                   <SelectContent alignItemWithTrigger={false} className="max-h-[300px]">
-                    {officeOrders.filter(oo => {
-                      if (!oo.valid_until) return true;
-                      try {
-                        const today = new Date();
-                        today.setHours(0,0,0,0);
-                        const validUntil = parseISO(oo.valid_until);
-                        // If it's expired, don't show it for Request Time Off
-                        if (modalType === 'used' && validUntil < today) {
-                          return false;
-                        }
-                        return true;
-                      } catch (e) {
-                        return true;
-                      }
-                    }).map(oo => {
-                      try {
-                        const validFrom = format(parseISO(oo.valid_from), 'MMM d, yyyy');
-                        const validUntil = format(parseISO(oo.valid_until), 'MMM d, yyyy');
-                        return (
-                          <SelectItem key={oo.id} value={oo.id} className="whitespace-normal break-words py-3 leading-tight border-b last:border-0 border-muted">
-                            <span className="font-medium text-blue-700 block mb-0.5">{oo.memo_number ? `${oo.memo_number}` : 'MEMO'}</span>
-                            <span className="block">{oo.subject}</span>
-                            <span className="text-xs text-muted-foreground block mt-1">({validFrom} - {validUntil})</span>
-                          </SelectItem>
-                        );
-                      } catch (e) {
-                        return (
-                          <SelectItem key={oo.id} value={oo.id} className="whitespace-normal break-words py-3 border-b last:border-0 border-muted">
-                            {oo.memo_number ? `${oo.memo_number} - ` : ''}{oo.subject}
-                          </SelectItem>
-                        );
-                      }
+                    {officeOrders.filter((oo) => oo.is_active).map((oo) => {
+                      const validFrom = format(parseISO(oo.valid_from), 'MMM d, yyyy');
+                      const validUntil = format(parseISO(oo.valid_until), 'MMM d, yyyy');
+                      return (
+                        <SelectItem key={oo.id} value={oo.id} className="whitespace-normal break-words py-3 leading-tight border-b last:border-0 border-muted">
+                          <span className="font-medium text-blue-700 block mb-0.5">{oo.memo_number ? `${oo.memo_number}` : 'MEMO'}</span>
+                          <span className="block">{oo.subject}</span>
+                          <span className="text-xs text-muted-foreground block mt-1">
+                            {oo.ot_start_date
+                              ? `OT: ${format(parseISO(oo.ot_start_date), 'MMM d')}${oo.ot_end_date && oo.ot_end_date !== oo.ot_start_date ? `–${format(parseISO(oo.ot_end_date), 'MMM d, yyyy')}` : ''}${oo.estimated_cto_hours ? ` • Max ${oo.estimated_cto_hours} CTO hrs` : ''}`
+                              : `Valid: ${validFrom} - ${validUntil}`}
+                          </span>
+                        </SelectItem>
+                      );
                     })}
                   </SelectContent>
                 </Select>
                 {officeOrders.length === 0 && (
                   <p className="text-xs text-red-500">You do not have any active Office Orders assigned to you.</p>
                 )}
+                {formData.office_order_id !== "none" && (() => {
+                  const selectedOO = officeOrders.find(oo => oo.id === formData.office_order_id);
+                  if (!selectedOO) return null;
+                  const logged = (selectedOO.user_balance?.earned_hours ?? 0) + (selectedOO.user_balance?.pending_earned_hours ?? 0);
+                  const cap = selectedOO.estimated_cto_hours !== null && selectedOO.estimated_cto_hours !== undefined ? Number(selectedOO.estimated_cto_hours) : null;
+                  return (
+                    <div className="p-2.5 rounded-md bg-blue-50/70 border border-blue-100 text-xs text-blue-900 flex flex-wrap justify-between gap-2">
+                      <span>
+                        {selectedOO.ot_start_date
+                          ? `Authorized OT: ${format(parseISO(selectedOO.ot_start_date), 'MMM d, yyyy')}${selectedOO.ot_end_date ? ` – ${format(parseISO(selectedOO.ot_end_date), 'MMM d, yyyy')}` : ''}`
+                          : `Order Window: ${format(parseISO(selectedOO.valid_from), 'MMM d, yyyy')} – ${format(parseISO(selectedOO.valid_until), 'MMM d, yyyy')}`}
+                      </span>
+                      {cap !== null && (
+                        <span className="font-semibold">
+                          Logged: {logged.toFixed(2)} / {cap.toFixed(2)} CTO hrs
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
+              )}
             <div className="grid grid-cols-2 gap-4">
               <div className="grid gap-2">
                 <Label>Start Date</Label>
@@ -793,62 +1044,52 @@ export default function CTOPage() {
             {modalType === 'earned' && (() => {
               const isWeekendDay = formData.date ? isWeekend(parseISO(formData.date)) : false;
               const isSpecialDay = isWeekendDay || formData.isHoliday;
-              
-              // Calculate totals
-              let totalWorkHours = 0;
-              let totalCtoHours = 0;
-              let daysCount = 0;
+              const preview = calculateCtoPreview(
+                formData.date,
+                formData.endDate,
+                Number(formData.hours || 0),
+                formData.isHoliday
+              );
 
-              if (formData.hours && !isNaN(Number(formData.hours)) && formData.date) {
-                try {
-                  const start = parseISO(formData.date);
-                  const end = formData.endDate ? parseISO(formData.endDate) : start;
-                  const limit = isAfter(start, end) ? start : end;
-                  let curr = start;
-                  
-                  // Cap to max 31 days to prevent infinite loops in case of weird dates
-                  while (curr <= limit && daysCount < 31) {
-                    daysCount++;
-                    const isDaySpecial = isWeekend(curr) || formData.isHoliday;
-                    const dailyHours = Number(formData.hours);
-                    totalWorkHours += dailyHours;
-                    totalCtoHours += isDaySpecial ? dailyHours * 1.5 : dailyHours;
-                    curr = addDays(curr, 1);
-                  }
-                } catch (e) {
-                  // Fallback in case of parsing errors while typing
-                }
-              }
-              
               return (
                 <div className="space-y-4">
-                  {!isSpecialDay && (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="grid gap-2">
-                          <Label>Start Time <span className="text-muted-foreground font-normal text-xs">(Optional)</span></Label>
-                          <Input 
-                            type="time" 
-                            value={formData.startTime}
-                            onChange={(e) => setFormData({...formData, startTime: e.target.value})}
-                          />
-                        </div>
-                        <div className="grid gap-2">
-                          <Label>End Time <span className="text-muted-foreground font-normal text-xs">(Optional)</span></Label>
-                          <Input 
-                            type="time" 
-                            value={formData.endTime}
-                            onChange={(e) => setFormData({...formData, endTime: e.target.value})}
-                          />
-                        </div>
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-3 gap-3">
+                      <div className="grid gap-2">
+                        <Label>Start Time</Label>
+                        <Input 
+                          type="time" 
+                          value={formData.startTime}
+                          onChange={(e) => setFormData({...formData, startTime: e.target.value})}
+                        />
                       </div>
+                      <div className="grid gap-2">
+                        <Label>End Time</Label>
+                        <Input 
+                          type="time" 
+                          value={formData.endTime}
+                          onChange={(e) => setFormData({...formData, endTime: e.target.value})}
+                        />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label>Break (mins)</Label>
+                        <Input 
+                          type="number" 
+                          min="0"
+                          max="240"
+                          value={formData.breakMinutes}
+                          onChange={(e) => setFormData({...formData, breakMinutes: e.target.value})}
+                        />
+                      </div>
+                    </div>
+                    {!isSpecialDay && (
                       <div className="flex flex-wrap gap-2 justify-end">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           className="h-7 text-xs bg-muted/30 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 transition-colors"
-                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "20:00"})}
+                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "20:00", breakMinutes: "0"})}
                         >
                           6 PM - 8 PM
                         </Button>
@@ -857,7 +1098,7 @@ export default function CTOPage() {
                           variant="outline"
                           size="sm"
                           className="h-7 text-xs bg-muted/30 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 transition-colors"
-                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "21:00"})}
+                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "21:00", breakMinutes: "0"})}
                         >
                           6 PM - 9 PM
                         </Button>
@@ -866,19 +1107,19 @@ export default function CTOPage() {
                           variant="outline"
                           size="sm"
                           className="h-7 text-xs bg-muted/30 hover:bg-blue-50 hover:text-blue-700 hover:border-blue-200 transition-colors"
-                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "22:00"})}
+                          onClick={() => setFormData({...formData, startTime: "18:00", endTime: "22:00", breakMinutes: "0"})}
                         >
                           <Clock className="w-3 h-3 mr-1.5 text-blue-500" />
                           6 PM - 10 PM
                         </Button>
                       </div>
-                    </div>
-                  )}
+                    )}
+                  </div>
 
                   <div className="grid gap-3 border p-4 rounded-md bg-muted/10">
                     <div className="grid gap-2">
                       <div className="flex items-center justify-between">
-                        <Label>Hours (Per day)</Label>
+                        <Label>Net Work Hours (Per day)</Label>
                         {isSpecialDay && (
                           <div className="flex gap-2">
                             <Button 
@@ -886,18 +1127,18 @@ export default function CTOPage() {
                               variant="outline" 
                               size="sm" 
                               className={`h-7 text-xs transition-colors ${formData.hours === "4" ? "bg-blue-100 text-blue-700 border-blue-300 hover:bg-blue-200" : ""}`}
-                              onClick={() => setFormData({...formData, hours: "4", startTime: "", endTime: ""})}
+                              onClick={() => setFormData({...formData, hours: "4", startTime: "08:00", endTime: "12:00", breakMinutes: "0"})}
                             >
-                              Half Day
+                              Half Day (4h)
                             </Button>
                             <Button 
                               type="button" 
                               variant="outline" 
                               size="sm" 
                               className={`h-7 text-xs transition-colors ${formData.hours === "8" ? "bg-blue-100 text-blue-700 border-blue-300 hover:bg-blue-200" : ""}`}
-                              onClick={() => setFormData({...formData, hours: "8", startTime: "", endTime: ""})}
+                              onClick={() => setFormData({...formData, hours: "8", startTime: "08:00", endTime: "17:00", breakMinutes: "60"})}
                             >
-                              Whole Day
+                              Whole Day (8h)
                             </Button>
                           </div>
                         )}
@@ -907,26 +1148,25 @@ export default function CTOPage() {
                         step="0.5"
                         min="0.5"
                         required 
-                        readOnly
-                        className="bg-muted cursor-not-allowed"
-                        placeholder={isSpecialDay ? "Use quick buttons above" : "Auto-calculated from Start/End time"}
                         value={formData.hours}
+                        onChange={(e) => setFormData({...formData, hours: e.target.value})}
+                        placeholder="Auto-calculated from Start/End time or enter manually"
                       />
                     </div>
 
-                    {daysCount > 0 && formData.hours && Number(formData.hours) > 0 ? (
+                    {preview.days > 0 && preview.workHours > 0 ? (
                       <div className="mt-2 p-3 bg-blue-50 border border-blue-100 rounded-md text-blue-900 text-sm space-y-1.5 shadow-sm">
                         <div className="flex justify-between items-center">
                           <span className="text-blue-700">Total Days:</span>
-                          <span className="font-medium">{daysCount} day{daysCount > 1 ? 's' : ''}</span>
+                          <span className="font-medium">{preview.days} day{preview.days > 1 ? 's' : ''}</span>
                         </div>
                         <div className="flex justify-between items-center">
-                          <span className="text-blue-700">Total Work Hours:</span>
-                          <span className="font-medium">{totalWorkHours} hrs</span>
+                          <span className="text-blue-700">Total Net Work Hours:</span>
+                          <span className="font-medium">{preview.workHours} hrs</span>
                         </div>
                         <div className="flex justify-between items-center pt-2 border-t border-blue-200/50 mt-1">
                           <span className="font-bold text-base text-blue-950">Total CTO Credits to Earn:</span>
-                          <span className="font-bold text-base text-blue-950">{totalCtoHours} hrs</span>
+                          <span className="font-bold text-base text-blue-950">{preview.ctoHours} hrs</span>
                         </div>
                       </div>
                     ) : null}
@@ -935,15 +1175,219 @@ export default function CTOPage() {
               );
             })()}
 
-            {modalType === 'used' && (
-              <div className="grid gap-2 mt-4">
-                <Label>Hours</Label>
-                <div className="p-2.5 bg-muted rounded-md text-sm flex items-center text-muted-foreground border border-muted-foreground/20">
-                  <Clock className="w-4 h-4 mr-2" />
-                  Fixed at 8 hours (1 full day)
+            {modalType === 'used' && (() => {
+              const daysRequested = (() => {
+                try {
+                  const s = parseISO(formData.date);
+                  const e = formData.endDate ? parseISO(formData.endDate) : s;
+                  if (isAfter(s, e)) return 1;
+                  let count = 0;
+                  let c = s;
+                  while (c <= e && count < 31) { count++; c = addDays(c, 1); }
+                  return Math.max(1, count);
+                } catch {
+                  return 1;
+                }
+              })();
+              const perDay = Math.max(0, Number(formData.usedHours || 0));
+              const totalNeeded = Number((perDay * daysRequested).toFixed(2));
+              const totalEligibleAvailable = eligibleOrdersForUsed.reduce(
+                (sum, oo) => sum + Number(oo.user_balance?.available_hours ?? 0),
+                0
+              );
+              const totalPendingEarned = eligibleOrdersForUsed.reduce(
+                (sum, oo) => sum + Number(oo.user_balance?.pending_earned_hours ?? 0),
+                0
+              );
+
+              // Auto FEFO preview
+              let rem = totalNeeded;
+              const fefoPreview: { order: OfficeOrder; take: number }[] = [];
+              for (const oo of eligibleOrdersForUsed) {
+                if (rem <= 0) break;
+                const avail = Number(oo.user_balance?.available_hours ?? 0);
+                if (avail <= 0) continue;
+                const take = Number(Math.min(avail, rem).toFixed(2));
+                fefoPreview.push({ order: oo, take });
+                rem = Number((rem - take).toFixed(2));
+              }
+
+              const manualTotal = Object.values(manualOrderHours).reduce(
+                (sum, v) => sum + Number(v || 0),
+                0
+              );
+
+              return (
+                <div className="space-y-4 mt-2 border rounded-lg p-4 bg-muted/10">
+                  <div className="grid gap-2">
+                    <div className="flex items-center justify-between">
+                      <Label>Hours per Day</Label>
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={`h-7 text-xs ${formData.usedHours === "4" ? "bg-blue-100 text-blue-700 border-blue-300" : ""}`}
+                          onClick={() => setFormData({ ...formData, usedHours: "4" })}
+                        >
+                          Half Day (4h)
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className={`h-7 text-xs ${formData.usedHours === "8" ? "bg-blue-100 text-blue-700 border-blue-300" : ""}`}
+                          onClick={() => setFormData({ ...formData, usedHours: "8" })}
+                        >
+                          Full Day (8h)
+                        </Button>
+                      </div>
+                    </div>
+                    <Input
+                      type="number"
+                      step="0.5"
+                      min="0.5"
+                      max="24"
+                      required
+                      value={formData.usedHours}
+                      onChange={(e) => setFormData({ ...formData, usedHours: e.target.value })}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      Total requested: <span className="font-semibold text-foreground">{totalNeeded} hrs</span> ({daysRequested} day{daysRequested > 1 ? "s" : ""} × {perDay} hrs/day) • Available across valid orders: <span className="font-semibold text-foreground">{totalEligibleAvailable.toFixed(2)} hrs</span>
+                    </p>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t">
+                    <div className="flex items-center justify-between">
+                      <Label>Office Order Coverage</Label>
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={usedAllocationMode === "auto" ? "default" : "outline"}
+                          className="h-7 text-xs"
+                          onClick={() => setUsedAllocationMode("auto")}
+                        >
+                          Auto (Expiring First)
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={usedAllocationMode === "manual" ? "default" : "outline"}
+                          className="h-7 text-xs"
+                          onClick={() => setUsedAllocationMode("manual")}
+                        >
+                          Choose Order(s)
+                        </Button>
+                      </div>
+                    </div>
+
+                    {eligibleOrdersForUsed.length === 0 ? (
+                      <p className="text-xs text-red-500">
+                        You do not have any active Office Orders valid on {formData.date}.
+                      </p>
+                    ) : usedAllocationMode === "auto" ? (
+                      <div className="space-y-2">
+                        {fefoPreview.length > 0 && (
+                          <div className="p-3 rounded-md bg-blue-50/70 border border-blue-100 space-y-1.5 text-xs">
+                            <p className="font-semibold text-blue-950">Automatic Allocation Preview:</p>
+                            {fefoPreview.map(({ order, take }) => (
+                              <div key={order.id} className="flex justify-between text-blue-900">
+                                <span className="truncate pr-2">
+                                  {order.memo_number ? `${order.memo_number}: ` : ""}{order.subject} (exp. {format(parseISO(order.valid_until), "MMM d, yyyy")})
+                                </span>
+                                <span className="font-semibold shrink-0">{take} hrs</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {rem > 0 && (
+                          <div className="p-2.5 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
+                            Insufficient approved balance across your Office Orders (short by {rem.toFixed(2)} hrs).
+                            {totalPendingEarned > 0 && (
+                              <span className="block mt-1 text-amber-700">
+                                Note: You have {totalPendingEarned.toFixed(2)} hrs of pending overtime awaiting approval.
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                        {eligibleOrdersForUsed.map((oo) => {
+                          const avail = Number(oo.user_balance?.available_hours ?? 0);
+                          const currentVal = manualOrderHours[oo.id] ?? "";
+                          const isChecked = Number(currentVal || 0) > 0;
+                          return (
+                            <div
+                              key={oo.id}
+                              className={`flex items-center justify-between gap-3 p-2.5 rounded-md border text-xs ${
+                                avail <= 0 ? "opacity-50 bg-muted/30" : "bg-background"
+                              }`}
+                            >
+                              <label className="flex items-start gap-2 flex-1 cursor-pointer min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={avail <= 0}
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    if (e.target.checked) {
+                                      const remainingNeeded = Math.max(0, totalNeeded - manualTotal);
+                                      const suggested = Math.min(avail, remainingNeeded > 0 ? remainingNeeded : Math.min(avail, totalNeeded));
+                                      setManualOrderHours((prev) => ({
+                                        ...prev,
+                                        [oo.id]: suggested > 0 ? String(Number(suggested.toFixed(2))) : "",
+                                      }));
+                                    } else {
+                                      setManualOrderHours((prev) => {
+                                        const next = { ...prev };
+                                        delete next[oo.id];
+                                        return next;
+                                      });
+                                    }
+                                  }}
+                                  className="mt-0.5 rounded border-gray-300 text-blue-600"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-medium truncate">
+                                    {oo.memo_number ? `${oo.memo_number}: ` : ""}{oo.subject}
+                                  </p>
+                                  <p className="text-muted-foreground">
+                                    Available: <span className="font-semibold text-foreground">{avail.toFixed(2)} hrs</span> • Exp. {format(parseISO(oo.valid_until), "MMM d, yyyy")}
+                                  </p>
+                                </div>
+                              </label>
+                              <Input
+                                type="number"
+                                step="0.5"
+                                min="0"
+                                max={avail}
+                                disabled={avail <= 0}
+                                placeholder="0"
+                                className="w-20 h-8 text-xs text-right"
+                                value={currentVal}
+                                onChange={(e) =>
+                                  setManualOrderHours((prev) => ({
+                                    ...prev,
+                                    [oo.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </div>
+                          );
+                        })}
+                        <div className="flex justify-between text-xs pt-1 font-medium">
+                          <span>Allocated Total:</span>
+                          <span className={Math.abs(manualTotal - totalNeeded) <= 0.01 ? "text-emerald-600" : "text-amber-600"}>
+                            {manualTotal.toFixed(2)} / {totalNeeded.toFixed(2)} hrs
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
             <div className="grid gap-2">
               <Label>Reason</Label>
               <Input 
@@ -988,18 +1432,32 @@ export default function CTOPage() {
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Date</span>
-                      <span className="font-medium">{format(new Date(selectedEntry.date), "MMM d, yyyy")}</span>
+                      <span className="font-medium">{format(parseISO(selectedEntry.date), "MMM d, yyyy")}</span>
                     </div>
                     <div>
                       <span className="text-muted-foreground block text-xs">Hours</span>
                       <span className="font-medium">{selectedEntry.hours} hrs</span>
                     </div>
-                    {selectedEntry.office_order && selectedEntry.type === 'used' && (
+                    {selectedEntry.type === 'used' && ((selectedEntry.allocations && selectedEntry.allocations.length > 0) || selectedEntry.office_order) && (
                       <div className="col-span-2">
-                        <span className="text-muted-foreground block text-xs">Office Order</span>
-                        <p className="mt-1 font-medium text-blue-700">
-                          {selectedEntry.office_order.memo_number ? `${selectedEntry.office_order.memo_number} - ` : ''}{selectedEntry.office_order.subject}
-                        </p>
+                        <span className="text-muted-foreground block text-xs">Office Order Allocation(s)</span>
+                        {selectedEntry.allocations && selectedEntry.allocations.length > 0 ? (
+                          <div className="mt-1 space-y-1">
+                            {selectedEntry.allocations.map((alloc) => (
+                              <div key={alloc.id} className="flex justify-between text-xs font-medium text-blue-700 bg-blue-50/70 px-2.5 py-1.5 rounded">
+                                <span>
+                                  {alloc.office_order?.memo_number ? `${alloc.office_order.memo_number} - ` : ""}
+                                  {alloc.office_order?.subject ?? "Office Order"}
+                                </span>
+                                <span>{Number(alloc.hours)} hrs</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : selectedEntry.office_order ? (
+                          <p className="mt-1 font-medium text-blue-700">
+                            {selectedEntry.office_order.memo_number ? `${selectedEntry.office_order.memo_number} - ` : ''}{selectedEntry.office_order.subject}
+                          </p>
+                        ) : null}
                       </div>
                     )}
                     <div className="col-span-2">
@@ -1215,7 +1673,7 @@ export default function CTOPage() {
                       if (newDate) {
                         try {
                           newValidUntil = format(addMonths(parseISO(newDate), 12), 'yyyy-MM-dd');
-                        } catch (err) {}
+                        } catch {}
                       }
                       setOfficeOrderForm({
                         ...officeOrderForm, 
@@ -1225,7 +1683,141 @@ export default function CTOPage() {
                       });
                     }}
                   />
-                  <p className="text-xs text-muted-foreground mt-1">Valid From and Valid Until are automatically set to 1 year from the Date Issued.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Valid From and Valid Until default to 1 year from Date Issued (or OT end date).</p>
+                </div>
+
+                {/* Overtime Schedule & Accumulated Hours */}
+                <div className="p-3 rounded-md border bg-muted/15 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Overtime Schedule & Credit Calculation</Label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">OT Start Date</Label>
+                      <Input
+                        type="date"
+                        value={officeOrderForm.ot_start_date}
+                        onChange={(e) => {
+                          const startD = e.target.value;
+                          const endD = officeOrderForm.ot_end_date || startD;
+                          let validUntil = officeOrderForm.valid_until;
+                          if (endD) {
+                            try {
+                              validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
+                            } catch {}
+                          }
+                          setOfficeOrderForm({
+                            ...officeOrderForm,
+                            ot_start_date: startD,
+                            ot_end_date: officeOrderForm.ot_end_date || startD,
+                            valid_from: startD || officeOrderForm.valid_from,
+                            valid_until: validUntil,
+                          });
+                        }}
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">OT End Date</Label>
+                      <Input
+                        type="date"
+                        value={officeOrderForm.ot_end_date}
+                        onChange={(e) => {
+                          const endD = e.target.value;
+                          let validUntil = officeOrderForm.valid_until;
+                          if (endD) {
+                            try {
+                              validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
+                            } catch {}
+                          }
+                          setOfficeOrderForm({
+                            ...officeOrderForm,
+                            ot_end_date: endD,
+                            valid_until: validUntil,
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">Start Time</Label>
+                      <Input
+                        type="time"
+                        value={officeOrderForm.ot_start_time}
+                        onChange={(e) => {
+                          const nextStart = e.target.value;
+                          let nextBreak = officeOrderForm.break_minutes;
+                          if (nextStart && officeOrderForm.ot_end_time) {
+                            const rawH = calculateNetDailyHours(nextStart, officeOrderForm.ot_end_time, 0);
+                            if (rawH > 5 && nextBreak === "0") nextBreak = "60";
+                          }
+                          setOfficeOrderForm({ ...officeOrderForm, ot_start_time: nextStart, break_minutes: nextBreak });
+                        }}
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">End Time</Label>
+                      <Input
+                        type="time"
+                        value={officeOrderForm.ot_end_time}
+                        onChange={(e) => {
+                          const nextEnd = e.target.value;
+                          let nextBreak = officeOrderForm.break_minutes;
+                          if (officeOrderForm.ot_start_time && nextEnd) {
+                            const rawH = calculateNetDailyHours(officeOrderForm.ot_start_time, nextEnd, 0);
+                            if (rawH > 5 && nextBreak === "0") nextBreak = "60";
+                          }
+                          setOfficeOrderForm({ ...officeOrderForm, ot_end_time: nextEnd, break_minutes: nextBreak });
+                        }}
+                      />
+                    </div>
+                    <div className="grid gap-1.5">
+                      <Label className="text-xs">Break (mins)</Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="240"
+                        value={officeOrderForm.break_minutes}
+                        onChange={(e) => setOfficeOrderForm({ ...officeOrderForm, break_minutes: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs">
+                    <input
+                      type="checkbox"
+                      className="rounded border-gray-300 text-blue-600"
+                      checked={officeOrderForm.is_holiday}
+                      onChange={(e) => setOfficeOrderForm({ ...officeOrderForm, is_holiday: e.target.checked })}
+                    />
+                    <span>Holiday OT (1.5x multiplier on weekdays)</span>
+                  </label>
+
+                  {(() => {
+                    const dailyNet = calculateNetDailyHours(
+                      officeOrderForm.ot_start_time,
+                      officeOrderForm.ot_end_time,
+                      Number(officeOrderForm.break_minutes || 0)
+                    );
+                    const preview = calculateCtoPreview(
+                      officeOrderForm.ot_start_date,
+                      officeOrderForm.ot_end_date || officeOrderForm.ot_start_date,
+                      dailyNet,
+                      officeOrderForm.is_holiday
+                    );
+                    if (preview.days <= 0 || preview.ctoHours <= 0) return null;
+                    return (
+                      <div className="p-2.5 rounded bg-blue-50 border border-blue-100 text-xs text-blue-900 space-y-1">
+                        <div className="flex justify-between">
+                          <span>Net Work Hours / Day:</span>
+                          <span className="font-medium">{dailyNet} hrs ({preview.days} day{preview.days > 1 ? "s" : ""})</span>
+                        </div>
+                        <div className="flex justify-between font-semibold text-blue-950 border-t border-blue-200/60 pt-1">
+                          <span>Accumulated CTO Credits:</span>
+                          <span>{preview.ctoHours} hrs</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div className="grid gap-2">
                   <Label>Authorized Employees <span className="text-red-500">*</span></Label>
@@ -1268,7 +1860,22 @@ export default function CTOPage() {
                       variant="ghost" 
                       onClick={() => {
                         setEditingOfficeOrder(null);
-                        setOfficeOrderForm({ memo_number: "", subject: "", description: "", date_issued: format(new Date(), "yyyy-MM-dd"), valid_from: format(new Date(), "yyyy-MM-dd"), valid_until: format(addDays(new Date(), 7), "yyyy-MM-dd"), is_active: true, user_ids: [] });
+                        setOfficeOrderForm({
+                          memo_number: "",
+                          subject: "",
+                          description: "",
+                          date_issued: format(new Date(), "yyyy-MM-dd"),
+                          valid_from: format(new Date(), "yyyy-MM-dd"),
+                          valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
+                          ot_start_date: "",
+                          ot_end_date: "",
+                          ot_start_time: "",
+                          ot_end_time: "",
+                          break_minutes: "0",
+                          is_holiday: false,
+                          is_active: true,
+                          user_ids: [],
+                        });
                       }}
                     >
                       Cancel Edit
@@ -1297,7 +1904,15 @@ export default function CTOPage() {
                       <div className="flex justify-between items-start gap-2 pr-14">
                         <div>
                           <h4 className="font-medium text-sm leading-tight mb-1">{oo.memo_number ? `${oo.memo_number}: ` : ''}{oo.subject}</h4>
-                          <p className="text-xs text-muted-foreground mb-2">Valid: {format(parseISO(oo.valid_from), 'MMM d, yyyy')} - {format(parseISO(oo.valid_until), 'MMM d, yyyy')}</p>
+                          <p className="text-xs text-muted-foreground mb-1">Valid: {format(parseISO(oo.valid_from), 'MMM d, yyyy')} - {format(parseISO(oo.valid_until), 'MMM d, yyyy')}</p>
+                          {oo.ot_start_date && (
+                            <p className="text-[11px] font-medium text-blue-700 mb-2">
+                              OT: {format(parseISO(oo.ot_start_date), 'MMM d, yyyy')}
+                              {oo.ot_end_date && oo.ot_end_date !== oo.ot_start_date ? ` – ${format(parseISO(oo.ot_end_date), 'MMM d, yyyy')}` : ''}
+                              {oo.ot_start_time && oo.ot_end_time ? ` (${oo.ot_start_time.slice(0, 5)}–${oo.ot_end_time.slice(0, 5)})` : ''}
+                              {oo.estimated_cto_hours ? ` • ${oo.estimated_cto_hours} CTO hrs` : ''}
+                            </p>
+                          )}
                           <div className="flex flex-wrap gap-1">
                             {oo.users?.slice(0, 3).map(u => (
                               <Badge key={u.id} variant="secondary" className="text-[10px] bg-blue-50 text-blue-700 border-blue-200 font-normal">
@@ -1315,10 +1930,11 @@ export default function CTOPage() {
                           {oo.is_active ? 'Active' : 'Inactive'}
                         </Badge>
                       </div>
-                      <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity flex gap-1 bg-background/80 backdrop-blur rounded p-1 shadow-sm border">
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
+                      <div className="absolute top-2 right-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity flex gap-1 bg-background/80 backdrop-blur rounded p-1 shadow-sm border">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Edit office order"
                           className="h-6 w-6"
                           onClick={() => {
                             setEditingOfficeOrder(oo);
@@ -1329,20 +1945,27 @@ export default function CTOPage() {
                               date_issued: oo.date_issued.split('T')[0],
                               valid_from: oo.valid_from.split('T')[0],
                               valid_until: oo.valid_until.split('T')[0],
+                              ot_start_date: oo.ot_start_date ? oo.ot_start_date.split('T')[0] : "",
+                              ot_end_date: oo.ot_end_date ? oo.ot_end_date.split('T')[0] : "",
+                              ot_start_time: oo.ot_start_time ? oo.ot_start_time.slice(0, 5) : "",
+                              ot_end_time: oo.ot_end_time ? oo.ot_end_time.slice(0, 5) : "",
+                              break_minutes: String(oo.break_minutes ?? 0),
+                              is_holiday: Boolean(oo.is_holiday),
                               is_active: oo.is_active,
                               user_ids: oo.users?.map(u => u.id) || []
                             });
                           }}
                         >
-                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"></path></svg>
+                          <Pencil className="w-3.5 h-3.5" />
                         </Button>
-                        <Button 
-                          variant="ghost" 
-                          size="icon" 
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label="Delete office order"
                           className="h-6 w-6 text-red-600 hover:text-red-700 hover:bg-red-50"
                           onClick={() => handleOfficeOrderDelete(oo.id)}
                         >
-                          <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"></path><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"></path><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"></path></svg>
+                          <Trash2 className="w-3.5 h-3.5" />
                         </Button>
                       </div>
                     </div>
@@ -1351,6 +1974,21 @@ export default function CTOPage() {
               </div>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!deletingOfficeOrderId} onOpenChange={(open) => !open && setDeletingOfficeOrderId(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete Office Order</DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete this office order? This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeletingOfficeOrderId(null)}>Cancel</Button>
+            <Button variant="destructive" onClick={confirmOfficeOrderDelete}>Delete</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>

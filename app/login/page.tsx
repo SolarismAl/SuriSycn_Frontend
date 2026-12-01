@@ -77,6 +77,7 @@ function Field({
         {isPassword && (
           <button
             type="button"
+            aria-label={show ? "Hide password" : "Show password"}
             onClick={() => setShow((s) => !s)}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
           >

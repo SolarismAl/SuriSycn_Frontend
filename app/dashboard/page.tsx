@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { motion } from "motion/react";
 import { Card } from "@/components/ui/card";
 import {
@@ -111,7 +112,7 @@ export default function DashboardPage() {
     setIsModalOpen(true);
   };
 
-  const handleEditAnnouncement = (ann: any) => {
+  const handleEditAnnouncement = (ann: { id: number | string; title: string; content?: string }) => {
     setEditingAnnouncementId(ann.id);
     setNewTitle(ann.title);
     setNewContent(ann.content || "");
@@ -132,7 +133,7 @@ export default function DashboardPage() {
       setIsDeleteDialogOpen(false);
       setDeletingAnnouncementId(null);
       refetch();
-    } catch (err) {
+    } catch {
       toast.error("Failed to delete announcement");
     } finally {
       setIsSubmitting(false);
@@ -163,7 +164,7 @@ export default function DashboardPage() {
       setIsModalOpen(false);
       resetAnnouncementForm();
       refetch();
-    } catch (err) {
+    } catch {
       toast.error(editingAnnouncementId ? "Failed to update announcement" : "Failed to post announcement");
     } finally {
       setIsSubmitting(false);
@@ -174,7 +175,7 @@ export default function DashboardPage() {
     {
       label: "Total Employees",
       value: isLoading ? null : (data?.stats.total_employees.toLocaleString() ?? "–"),
-      trend: "+12%",
+      trend: "Active",
       icon: Users,
       color: "text-blue-500",
       bg: "bg-blue-500/10",
@@ -296,9 +297,11 @@ export default function DashboardPage() {
           <Card className="border-black/5 dark:border-white/10 bg-white/50 dark:bg-black/20 backdrop-blur-3xl shadow-sm rounded-2xl p-6">
             <div className="flex items-center justify-between mb-6">
               <h3 className="font-semibold text-lg tracking-tight">Today&apos;s Schedule</h3>
-              <Badge variant="secondary" className="bg-blue-500/10 text-blue-600">
-                View Calendar
-              </Badge>
+              <Link href="/dashboard/schedule">
+                <Badge variant="secondary" className="bg-blue-500/10 text-blue-600 hover:bg-blue-500/20 cursor-pointer transition-colors">
+                  View Calendar
+                </Badge>
+              </Link>
             </div>
             <div className="space-y-4">
               {isLoading ? (
@@ -395,12 +398,14 @@ export default function DashboardPage() {
                           {formatRelativeDate(app.created_at)}
                         </td>
                         <td className="px-4 py-3 text-right">
-                          <Badge
-                            variant="outline"
-                            className="cursor-pointer hover:bg-blue-500 hover:text-white transition-colors border-blue-500/30 text-blue-600"
-                          >
-                            Review
-                          </Badge>
+                          <Link href="/dashboard/reservations">
+                            <Badge
+                              variant="outline"
+                              className="cursor-pointer hover:bg-blue-500 hover:text-white transition-colors border-blue-500/30 text-blue-600"
+                            >
+                              Review
+                            </Badge>
+                          </Link>
                         </td>
                       </tr>
                     ))

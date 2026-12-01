@@ -1,8 +1,8 @@
 import axios from "axios";
 import { useAuthStore } from "@/store/auth-store";
 
-// Use an environment variable for the backend API URL, or fallback to a default
-const baseURL = process.env.NEXT_PUBLIC_API_URL || "https://api.surisync.internal/v1";
+// Use an environment variable for the backend API URL, or fallback to local dev backend
+const baseURL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
 
 export const getAppUrl = () => {
   return process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
@@ -15,6 +15,8 @@ export const api = axios.create({
     Accept: "application/json",
   },
 });
+
+let isRedirectingToLogin = false;
 
 // Request interceptor for API calls
 api.interceptors.request.use(
@@ -37,13 +39,14 @@ api.interceptors.response.use(
   },
   async (error) => {
     const originalRequest = error.config;
-    // Handle 401 Unauthorized globally
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true;
-      // Skip the global redirect if the user is already trying to log in
       if (!originalRequest.url?.includes("/login") && !originalRequest.url?.includes("/register")) {
         useAuthStore.getState().logout();
-        window.location.href = "/login";
+        if (typeof window !== "undefined" && !isRedirectingToLogin && window.location.pathname !== "/login") {
+          isRedirectingToLogin = true;
+          window.location.href = "/login";
+        }
       }
     }
     return Promise.reject(error);

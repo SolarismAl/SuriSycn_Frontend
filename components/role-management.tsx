@@ -4,11 +4,8 @@ import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import {
-  Shield,
-  Users,
   Search,
   RefreshCw,
   AlertCircle,
@@ -339,7 +336,7 @@ export function RoleManagementPanel() {
                       <td className="px-4 py-3.5">
                         <div className="flex items-center gap-3">
                           <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 flex items-center justify-center shrink-0 text-xs font-bold text-foreground/60">
-                            {u.first_name[0]}{u.last_name[0]}
+                            {u.first_name?.[0] ?? ""}{u.last_name?.[0] ?? ""}
                           </div>
                           <div>
                             <p className="font-medium text-sm">

@@ -4,17 +4,37 @@ import { useState, useEffect } from "react";
 import { motion } from "motion/react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Plus, GripVertical, CheckCircle2, Clock, AlertCircle, Loader2 } from "lucide-react";
+import { Plus, GripVertical, CheckCircle2, Clock, AlertCircle, Loader2, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { api } from "@/lib/axios";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { format, parseISO } from "date-fns";
+
+interface TaskUser {
+  id: string;
+  first_name: string;
+  last_name: string;
+  role?: string;
+}
+
+interface TaskItem {
+  id: string;
+  task_number?: string;
+  title: string;
+  description?: string | null;
+  priority: "low" | "medium" | "high" | string;
+  status: "pending" | "in_progress" | "in_review" | "completed" | string;
+  due_date?: string | null;
+  assigned_to?: string | null;
+  created_by?: string | null;
+}
 
 export default function TasksPage() {
-  const [tasks, setTasks] = useState<any[]>([]);
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editingTaskNumber, setEditingTaskNumber] = useState<string | null>(null);
@@ -24,13 +44,13 @@ export default function TasksPage() {
   const [newTaskDate, setNewTaskDate] = useState("");
   const [newTaskAssignedTo, setNewTaskAssignedTo] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
-  const [users, setUsers] = useState<any[]>([]);
+  const [users, setUsers] = useState<TaskUser[]>([]);
 
   useEffect(() => {
     const init = async () => {
-      await fetchTasks();
-      await fetchUsers();
+      await Promise.all([fetchTasks(), fetchUsers()]);
     };
     init();
   }, []);
@@ -41,8 +61,8 @@ export default function TasksPage() {
       if (res.data?.status === "success") {
         setUsers(Array.isArray(res.data.data) ? res.data.data : []);
       }
-    } catch (error) {
-      console.error("Failed to fetch users", error);
+    } catch {
+      toast.error("Failed to load users list");
     }
   };
 
@@ -51,11 +71,11 @@ export default function TasksPage() {
     try {
       const res = await api.get("/tasks");
       if (res.data?.status === "success") {
-        const list = Array.isArray(res.data.data) ? res.data.data : (res.data.data.data || []);
+        const list = Array.isArray(res.data.data) ? res.data.data : (res.data.data?.data || []);
         setTasks(list);
       }
-    } catch (error) {
-      console.error("Failed to fetch tasks", error);
+    } catch {
+      toast.error("Failed to load tasks");
     } finally {
       setIsLoading(false);
     }
@@ -72,27 +92,28 @@ export default function TasksPage() {
     setIsModalOpen(false);
   };
 
-  const handleEditTask = (task: any) => {
+  const handleEditTask = (task: TaskItem) => {
     setEditingTaskId(task.id);
     setEditingTaskNumber(task.task_number || null);
     setNewTaskTitle(task.title || "");
     setNewTaskDesc(task.description || "");
     setNewTaskPriority(task.priority || "low");
-    setNewTaskDate(task.due_date ? new Date(task.due_date).toISOString().split("T")[0] : "");
+    setNewTaskDate(task.due_date ? format(parseISO(task.due_date), "yyyy-MM-dd") : "");
     setNewTaskAssignedTo(task.assigned_to || "");
     setIsModalOpen(true);
   };
 
   const handleSaveTask = async () => {
-    if (!newTaskTitle) {
+    const trimmedTitle = newTaskTitle.trim();
+    if (!trimmedTitle) {
       toast.error("Title is required");
       return;
     }
     try {
       setIsSubmitting(true);
       const payload = {
-        title: newTaskTitle,
-        description: newTaskDesc,
+        title: trimmedTitle,
+        description: newTaskDesc.trim() || null,
         priority: newTaskPriority,
         due_date: newTaskDate || null,
         assigned_to: newTaskAssignedTo || null,
@@ -101,41 +122,63 @@ export default function TasksPage() {
       if (editingTaskId) {
         const res = await api.put(`/tasks/${editingTaskId}`, payload);
         if (res.data?.status === "success") {
-          setTasks(tasks.map(t => t.id === editingTaskId ? { ...t, ...payload, assigned_to: payload.assigned_to } : t));
+          const updated = res.data.data as TaskItem;
+          setTasks((prev) => prev.map((t) => (t.id === editingTaskId ? updated : t)));
           resetForm();
           toast.success("Task updated successfully!");
         }
       } else {
         const res = await api.post("/tasks", { ...payload, status: "pending" });
         if (res.data?.status === "success") {
-          setTasks([...tasks, res.data.data]);
+          setTasks((prev) => [...prev, res.data.data]);
           resetForm();
           toast.success("Task created successfully!");
         }
       }
-    } catch (error: any) {
-      toast.error(error.response?.data?.message || "Failed to save task");
+    } catch (error: unknown) {
+      const msg =
+        (error as { response?: { data?: { message?: string } } })?.response?.data?.message ??
+        "Failed to save task";
+      toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleDrop = async (e: any, newStatus: string) => {
+  const handleDeleteTask = async () => {
+    if (!editingTaskId) return;
+    setIsDeleting(true);
+    try {
+      await api.delete(`/tasks/${editingTaskId}`);
+      setTasks((prev) => prev.filter((t) => t.id !== editingTaskId));
+      resetForm();
+      toast.success("Task deleted successfully");
+    } catch (error: unknown) {
+      const msg =
+        (error as { response?: { data?: { message?: string } } })?.response?.data?.message ??
+        "Failed to delete task";
+      toast.error(msg);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>, newStatus: string) => {
     e.preventDefault();
     const taskId = e.dataTransfer.getData("taskId");
     if (!taskId) return;
 
-    setTasks((prev) => prev.map((t) => t.id === taskId ? { ...t, status: newStatus } : t));
+    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: newStatus } : t)));
 
     try {
       await api.put(`/tasks/${taskId}`, { status: newStatus });
-    } catch (error) {
+    } catch {
       toast.error("Failed to move task");
       fetchTasks();
     }
   };
 
-  const handleDragOver = (e: any) => {
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
   };
 
@@ -367,15 +410,31 @@ export default function TasksPage() {
               </select>
             </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={resetForm} disabled={isSubmitting}>Cancel</Button>
-            <Button onClick={handleSaveTask} disabled={isSubmitting} className="bg-emerald-600 hover:bg-emerald-700 text-white">
-              {isSubmitting ? (
-                <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Saving Task...</>
-              ) : (
-                "Save Task"
-              )}
-            </Button>
+          <DialogFooter className="flex sm:justify-between gap-2">
+            {editingTaskId ? (
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={handleDeleteTask}
+                disabled={isSubmitting || isDeleting}
+                className="gap-1.5"
+              >
+                {isDeleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                Delete
+              </Button>
+            ) : (
+              <div />
+            )}
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={resetForm} disabled={isSubmitting || isDeleting}>Cancel</Button>
+              <Button onClick={handleSaveTask} disabled={isSubmitting || isDeleting} className="bg-emerald-600 hover:bg-emerald-700 text-white">
+                {isSubmitting ? (
+                  <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Saving Task...</>
+                ) : (
+                  "Save Task"
+                )}
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -383,25 +442,25 @@ export default function TasksPage() {
   );
 }
 
-function TaskCard({ task, priorityColor, icon, users, onClick }: { task: any, priorityColor: string, icon: React.ReactNode, users: any[], onClick?: () => void }) {
-  const getInitials = (userId: string) => {
+function TaskCard({ task, priorityColor, icon, users, onClick }: { task: TaskItem; priorityColor: string; icon: React.ReactNode; users: TaskUser[]; onClick?: () => void }) {
+  const getInitials = (userId?: string | null) => {
     if (!userId) return "??";
-    const user = users.find(u => u.id === userId);
-    if (!user) return "??";
-    return `${user.first_name?.[0] || ""}${user.last_name?.[0] || ""}`.toUpperCase();
+    const foundUser = users.find((u) => u.id === userId);
+    if (!foundUser) return "??";
+    return `${foundUser.first_name?.[0] || ""}${foundUser.last_name?.[0] || ""}`.toUpperCase();
   };
-  
+
   const initials = getInitials(task.assigned_to || task.created_by);
-  const fullName = users.find(u => u.id === (task.assigned_to || task.created_by))?.first_name || "Unknown";
+  const fullName = users.find((u) => u.id === (task.assigned_to || task.created_by))?.first_name || "Unknown";
 
   return (
-    <Card 
+    <Card
       onClick={onClick}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData("taskId", task.id);
       }}
-      className="p-4 border-black/5 dark:border-white/10 bg-white/60 dark:bg-black/40 backdrop-blur-3xl shadow-sm rounded-2xl hover:shadow-md transition-all cursor-grab active:cursor-grabbing group cursor-pointer"
+      className="p-4 border-black/5 dark:border-white/10 bg-white/60 dark:bg-black/40 backdrop-blur-3xl shadow-sm rounded-2xl hover:shadow-md transition-all cursor-pointer group"
     >
       <div className="flex justify-between items-start mb-2">
         <div className="flex gap-2 items-center">

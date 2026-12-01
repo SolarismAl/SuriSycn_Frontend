@@ -11,7 +11,6 @@ import {
   DoorOpen,
   CheckSquare,
   Users,
-  FileText,
   Settings,
   LogOut,
   BarChart,
@@ -80,7 +79,7 @@ const allNavItems: NavItem[] = [
     icon: Settings,
     label: "Settings",
     href: "/dashboard/settings",
-    roles: ["admin", "staff", "manager"],
+    // visible to everyone (profile, password, appearance)
   },
 ];
 
@@ -153,6 +152,8 @@ export function Sidebar({ isOpen = false }: { isOpen?: boolean }) {
             </span>
           </div>
           <button
+            type="button"
+            aria-label="Log out"
             onClick={async () => {
               try {
                 await api.post("/logout");

@@ -58,10 +58,14 @@ export function DepartmentsManagementPanel() {
 
   async function handleAdd(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim()) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) return;
     setSaving(true);
     try {
-      await api.post("/departments", { name, description });
+      await api.post("/departments", {
+        name: trimmedName,
+        description: description.trim() || null,
+      });
       toast.success("Department added successfully");
       setAddOpen(false);
       setName("");

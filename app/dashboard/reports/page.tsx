@@ -6,7 +6,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Download, FileText, Calendar as CalendarIcon, CheckSquare, Loader2, AlertCircle } from "lucide-react";
+import { Download, Calendar as CalendarIcon, CheckSquare, Loader2 } from "lucide-react";
 import { useAuthStore } from "@/store/auth-store";
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";

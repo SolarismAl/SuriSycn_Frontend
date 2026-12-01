@@ -41,7 +41,7 @@ export default function DirectoryPage() {
         if (res.data?.status === "success") {
           setUsersList(Array.isArray(res.data.data) ? res.data.data : []);
         }
-      } catch (err) {
+      } catch {
         setError("Failed to load directory");
       } finally {
         setLoading(false);
@@ -49,6 +49,8 @@ export default function DirectoryPage() {
     }
     if (user?.role === "admin" || user?.role === "manager") {
       fetchUsers();
+    } else if (user) {
+      setLoading(false);
     }
   }, [user]);
 
@@ -127,7 +129,7 @@ export default function DirectoryPage() {
                 <Card className="p-5 border-black/5 dark:border-white/10 bg-white/60 dark:bg-black/40 backdrop-blur-3xl shadow-sm rounded-2xl flex flex-col gap-4">
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-bold text-lg shadow-sm">
-                      {u.first_name[0]}{u.last_name[0]}
+                      {u.first_name?.[0] ?? ""}{u.last_name?.[0] ?? ""}
                     </div>
                     <div>
                       <h3 className="font-semibold text-base leading-tight">{u.first_name} {u.last_name}</h3>

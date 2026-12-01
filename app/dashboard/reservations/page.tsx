@@ -6,7 +6,6 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
 import {
   Dialog,
   DialogContent,
@@ -52,8 +51,8 @@ interface Reservation {
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function formatDatetimeLocal(iso: string) {
-  // Converts ISO to "YYYY-MM-DDTHH:mm" for datetime-local inputs
-  return iso.slice(0, 16);
+  // Parse ISO timestamp into local "YYYY-MM-DDTHH:mm" for date/time inputs
+  return format(parseISO(iso), "yyyy-MM-dd'T'HH:mm");
 }
 
 function formatDisplay(iso: string) {
@@ -144,7 +143,7 @@ function ReservationFormModal({ open, onClose, onSaved, editing, reservations }:
       const selectedEnd = new Date(`${date}T${endTime}`).getTime();
       const now = new Date().getTime();
       
-      if (selectedStart <= now) {
+      if (!isEdit && selectedStart <= now) {
         e.start_time = "Start time must be in the future";
       } else {
         const conflict = reservations.find((r) => {
@@ -490,7 +489,7 @@ type FilterStatus = "all" | "pending" | "approved" | "rejected";
 
 export default function ReservationsPage() {
   const { user } = useAuthStore();
-  const canApprove = user?.role === "admin" || user?.role === "staff";
+  const canApprove = user?.role === "admin" || user?.role === "manager" || user?.role === "staff";
 
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [isLoading, setIsLoading] = useState(true);

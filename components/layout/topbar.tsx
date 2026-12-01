@@ -1,42 +1,51 @@
 "use client";
 
 import { motion } from "motion/react";
-import { Search, Bell, Menu, LayoutDashboard, Calendar, FileText, CheckSquare, Settings, Users, Building, Loader2, Check, Clock } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { Search, Bell, Menu, LayoutDashboard, Calendar, FileText, CheckSquare, Settings, Building, Loader2, Check, Clock, BarChart, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Command as CommandPrimitive } from "cmdk";
 import {
   Command,
-  CommandDialog,
   CommandEmpty,
   CommandGroup,
-  CommandInput,
   CommandItem,
   CommandList,
   CommandSeparator,
 } from "@/components/ui/command";
-import { useRef } from "react";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Badge } from "@/components/ui/badge";
 import { api } from "@/lib/axios";
 import { toast } from "sonner";
+import { useAuthStore } from "@/store/auth-store";
+
+interface NotificationItem {
+  id: string;
+  read_at: string | null;
+  created_at: string;
+  data?: {
+    title?: string;
+    message?: string;
+  };
+}
 
 export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) => void }) {
   const router = useRouter();
-  
+  const { user, isAuthenticated } = useAuthStore();
+  const isAdminOrManager = user?.role === "admin" || user?.role === "manager";
+
   // Search / Command State
   const [open, setOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Notifications State
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isLoadingNotifications, setIsLoadingNotifications] = useState(false);
   const [popoverOpen, setPopoverOpen] = useState(false);
@@ -49,39 +58,48 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
       }
     };
     document.addEventListener("keydown", down);
-    return () => document.removeEventListener("keydown", down);
+    return () => {
+      document.removeEventListener("keydown", down);
+      if (blurTimeoutRef.current) {
+        clearTimeout(blurTimeoutRef.current);
+      }
+    };
   }, []);
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
+    if (!isAuthenticated) return;
     setIsLoadingNotifications(true);
     try {
-      const res = await api.get("/notifications");
+      const [res, unreadRes] = await Promise.all([
+        api.get("/notifications"),
+        api.get("/notifications/unread"),
+      ]);
       if (res.data?.status === "success") {
-        setNotifications(res.data.data.data || []);
+        const list = res.data.data?.data ?? res.data.data ?? [];
+        setNotifications(Array.isArray(list) ? list : []);
       }
-      const unreadRes = await api.get("/notifications/unread");
       if (unreadRes.data?.status === "success") {
-        setUnreadCount(unreadRes.data.data.length || 0);
+        setUnreadCount(Array.isArray(unreadRes.data.data) ? unreadRes.data.data.length : 0);
       }
     } catch (error) {
       console.error("Failed to fetch notifications", error);
     } finally {
       setIsLoadingNotifications(false);
     }
-  };
+  }, [isAuthenticated]);
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     fetchNotifications();
-    // Refresh every 1 minute
     const interval = setInterval(fetchNotifications, 60000);
     return () => clearInterval(interval);
-  }, []);
+  }, [isAuthenticated, fetchNotifications]);
 
   const handleMarkAsRead = async (id: string) => {
     try {
       await api.patch(`/notifications/${id}/read`);
       fetchNotifications();
-    } catch (error) {
+    } catch {
       toast.error("Failed to mark notification as read");
     }
   };
@@ -91,7 +109,7 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
       await api.post("/notifications/read-all");
       fetchNotifications();
       toast.success("All notifications marked as read");
-    } catch (error) {
+    } catch {
       toast.error("Failed to mark all as read");
     }
   };
@@ -111,10 +129,11 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
       >
         <div className="relative w-full max-w-md flex items-center z-50">
           {setSidebarOpen && (
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              className="md:hidden mr-2 shrink-0 h-8 w-8 rounded-full" 
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Open navigation menu"
+              className="md:hidden mr-2 shrink-0 h-8 w-8 rounded-full"
               onClick={(e) => { e.stopPropagation(); setSidebarOpen(true); }}
             >
               <Menu className="w-4 h-4 text-muted-foreground" />
@@ -123,11 +142,16 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
           <Command className="relative w-full rounded-2xl bg-black/5 dark:bg-white/10 border-none overflow-visible">
             <div className="flex items-center w-full px-3 outline-none focus-within:ring-2 focus-within:ring-blue-500/50 transition-all rounded-2xl relative z-20 bg-transparent">
               <Search className="w-4 h-4 text-muted-foreground shrink-0" />
-              <CommandPrimitive.Input 
+              <CommandPrimitive.Input
                 ref={inputRef}
                 placeholder="Search everywhere..."
-                onFocus={() => setOpen(true)}
-                onBlur={() => setTimeout(() => setOpen(false), 200)}
+                onFocus={() => {
+                  if (blurTimeoutRef.current) clearTimeout(blurTimeoutRef.current);
+                  setOpen(true);
+                }}
+                onBlur={() => {
+                  blurTimeoutRef.current = setTimeout(() => setOpen(false), 200);
+                }}
                 className="flex-1 px-3 h-10 bg-transparent text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
               />
               <div className="hidden sm:flex text-xs font-medium text-muted-foreground px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/10">
@@ -140,10 +164,12 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
                 <CommandList className="max-h-[300px] overflow-y-auto p-1">
                   <CommandEmpty>No results found.</CommandEmpty>
                   <CommandGroup heading="Navigation">
-                    <CommandItem onSelect={() => runCommand(() => router.push("/dashboard"))}>
-                      <LayoutDashboard className="mr-2 h-4 w-4" />
-                      <span>Overview Dashboard</span>
-                    </CommandItem>
+                    {isAdminOrManager && (
+                      <CommandItem onSelect={() => runCommand(() => router.push("/dashboard"))}>
+                        <LayoutDashboard className="mr-2 h-4 w-4" />
+                        <span>Overview Dashboard</span>
+                      </CommandItem>
+                    )}
                     <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/schedule"))}>
                       <Calendar className="mr-2 h-4 w-4" />
                       <span>Schedule & Calendar</span>
@@ -151,10 +177,6 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
                     <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/tasks"))}>
                       <CheckSquare className="mr-2 h-4 w-4" />
                       <span>Task Board</span>
-                    </CommandItem>
-                    <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/documents"))}>
-                      <FileText className="mr-2 h-4 w-4" />
-                      <span>Document Center</span>
                     </CommandItem>
                     <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/reservations"))}>
                       <Building className="mr-2 h-4 w-4" />
@@ -164,6 +186,22 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
                       <Clock className="mr-2 h-4 w-4" />
                       <span>Manage CTO</span>
                     </CommandItem>
+                    {isAdminOrManager && (
+                      <>
+                        <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/directory"))}>
+                          <Users className="mr-2 h-4 w-4" />
+                          <span>User Directory</span>
+                        </CommandItem>
+                        <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/documents"))}>
+                          <FileText className="mr-2 h-4 w-4" />
+                          <span>Document Center</span>
+                        </CommandItem>
+                        <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/reports"))}>
+                          <BarChart className="mr-2 h-4 w-4" />
+                          <span>Reports & Exports</span>
+                        </CommandItem>
+                      </>
+                    )}
                   </CommandGroup>
                   <CommandSeparator />
                   <CommandGroup heading="Settings">
@@ -180,7 +218,10 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
 
         <div className="flex items-center gap-3 ml-auto">
           <Popover open={popoverOpen} onOpenChange={setPopoverOpen}>
-            <PopoverTrigger className="inline-flex items-center justify-center relative rounded-full w-10 h-10 hover:bg-black/5 dark:hover:bg-white/10 text-muted-foreground transition-colors focus-visible:outline-none">
+            <PopoverTrigger
+              aria-label="Open notifications"
+              className="inline-flex items-center justify-center relative rounded-full w-10 h-10 hover:bg-black/5 dark:hover:bg-white/10 text-muted-foreground transition-colors focus-visible:outline-none"
+            >
               <Bell className="w-4 h-4" />
               {unreadCount > 0 && (
                 <span className="absolute top-2.5 right-2 w-2 h-2 bg-red-500 rounded-full border border-white dark:border-black" />
