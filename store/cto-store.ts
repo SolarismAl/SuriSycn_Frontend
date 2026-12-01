@@ -27,10 +27,13 @@ export type OfficeOrder = {
   valid_until: string;
   ot_start_date?: string | null;
   ot_end_date?: string | null;
+  ot_schedule_mode?: "consecutive" | "custom_dates" | "weekly_pattern" | null;
+  ot_dates?: string[] | null;
   ot_start_time?: string | null;
   ot_end_time?: string | null;
   break_minutes?: number;
   is_holiday?: boolean;
+  ot_holiday_dates?: string[] | null;
   estimated_cto_hours?: string | number | null;
   is_active: boolean;
   users?: OfficeOrderUser[];

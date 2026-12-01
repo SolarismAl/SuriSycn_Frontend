@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { format, parseISO, addDays, isAfter, startOfDay, differenceInMinutes, parse, isWeekend, startOfMonth, endOfMonth, startOfWeek, endOfWeek, eachDayOfInterval, isSameMonth, isSameDay, subMonths, addMonths } from "date-fns";
-import { PlusCircle, Clock, CheckCircle2, XCircle, AlertCircle, Calendar, Loader2, Pencil, Trash2 } from "lucide-react";
+import { PlusCircle, Clock, CheckCircle2, XCircle, AlertCircle, Calendar, Loader2, Pencil, Trash2, ChevronLeft, ChevronRight, X, Star } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -32,35 +32,166 @@ function calculateNetDailyHours(startTime: string, endTime: string, breakMinutes
   }
 }
 
-function calculateCtoPreview(startDate: string, endDate: string, dailyHours: number, isHoliday = false) {
-  if (!startDate || dailyHours <= 0) {
-    return { days: 0, workHours: 0, ctoHours: 0 };
-  }
+type OtScheduleMode = "consecutive" | "custom_dates" | "weekly_pattern";
+
+const WEEKDAY_OPTIONS = [
+  { day: 0, label: "Sun" },
+  { day: 1, label: "Mon" },
+  { day: 2, label: "Tue" },
+  { day: 3, label: "Wed" },
+  { day: 4, label: "Thu" },
+  { day: 5, label: "Fri" },
+  { day: 6, label: "Sat" },
+];
+
+function normalizeIsoDates(dates: string[]): string[] {
+  return Array.from(new Set(dates.filter(Boolean))).sort().slice(0, 120);
+}
+
+function generateDatesByWeekdays(startDate: string, endDate: string, weekdays: number[]): string[] {
+  if (!startDate || weekdays.length === 0) return [];
   try {
     const start = parseISO(startDate);
     const end = endDate ? parseISO(endDate) : start;
+    if (isAfter(start, end)) return [];
+    const allowed = new Set(weekdays);
+    const result: string[] = [];
+    let curr = start;
+    let guard = 0;
+    while (curr <= end && guard < 180) {
+      if (allowed.has(curr.getDay())) {
+        result.push(format(curr, "yyyy-MM-dd"));
+      }
+      curr = addDays(curr, 1);
+      guard++;
+    }
+    return result.slice(0, 120);
+  } catch {
+    return [];
+  }
+}
+
+function generateAlternatingDates(startDate: string, endDate: string): string[] {
+  if (!startDate) return [];
+  try {
+    const start = parseISO(startDate);
+    const end = endDate ? parseISO(endDate) : start;
+    if (isAfter(start, end)) return [];
+    const result: string[] = [];
+    let curr = start;
+    while (curr <= end && result.length < 120) {
+      result.push(format(curr, "yyyy-MM-dd"));
+      curr = addDays(curr, 2);
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function formatOtScheduleSummary(oo: OfficeOrder): string | null {
+  if (oo.ot_dates && oo.ot_dates.length > 0) {
+    const sorted = normalizeIsoDates(oo.ot_dates);
+    if (sorted.length <= 3) {
+      return sorted.map((d) => format(parseISO(d), "MMM d")).join(", ") + (sorted.length > 0 ? `, ${format(parseISO(sorted[sorted.length - 1]), "yyyy")}` : "");
+    }
+    return `${sorted.length} scheduled dates (${format(parseISO(sorted[0]), "MMM d")} – ${format(parseISO(sorted[sorted.length - 1]), "MMM d, yyyy")})`;
+  }
+  if (!oo.ot_start_date) return null;
+  const startLabel = format(parseISO(oo.ot_start_date), "MMM d, yyyy");
+  if (oo.ot_end_date && oo.ot_end_date !== oo.ot_start_date) {
+    return `${startLabel} – ${format(parseISO(oo.ot_end_date), "MMM d, yyyy")}`;
+  }
+  return startLabel;
+}
+
+function calculateCtoPreview(
+  startDate: string,
+  endDate: string,
+  dailyHours: number,
+  isHoliday = false,
+  otDates?: string[],
+  otHolidayDates?: string[]
+) {
+  if (dailyHours <= 0) {
+    return { days: 0, workHours: 0, ctoHours: 0, specialDays: 0 };
+  }
+  try {
+    const holidaySet = new Set(otHolidayDates || []);
+    if (otDates && otDates.length > 0) {
+      const normalized = normalizeIsoDates(otDates);
+      let workHours = 0;
+      let ctoHours = 0;
+      let specialDays = 0;
+      for (const dateStr of normalized) {
+        const d = parseISO(dateStr);
+        const isSpecial = isWeekend(d) || isHoliday || holidaySet.has(dateStr);
+        if (isSpecial) specialDays++;
+        workHours += dailyHours;
+        ctoHours += dailyHours * (isSpecial ? 1.5 : 1.0);
+      }
+      return {
+        days: normalized.length,
+        workHours: Number(workHours.toFixed(2)),
+        ctoHours: Number(ctoHours.toFixed(2)),
+        specialDays,
+      };
+    }
+    if (!startDate) {
+      return { days: 0, workHours: 0, ctoHours: 0, specialDays: 0 };
+    }
+    const start = parseISO(startDate);
+    const end = endDate ? parseISO(endDate) : start;
     if (isAfter(start, end)) {
-      return { days: 0, workHours: 0, ctoHours: 0 };
+      return { days: 0, workHours: 0, ctoHours: 0, specialDays: 0 };
     }
     let curr = start;
     let days = 0;
     let workHours = 0;
     let ctoHours = 0;
+    let specialDays = 0;
     while (curr <= end && days < 90) {
       days++;
-      const multiplier = isWeekend(curr) || isHoliday ? 1.5 : 1.0;
+      const dateStr = format(curr, "yyyy-MM-dd");
+      const isSpecial = isWeekend(curr) || isHoliday || holidaySet.has(dateStr);
+      if (isSpecial) specialDays++;
       workHours += dailyHours;
-      ctoHours += dailyHours * multiplier;
+      ctoHours += dailyHours * (isSpecial ? 1.5 : 1.0);
       curr = addDays(curr, 1);
     }
     return {
       days,
       workHours: Number(workHours.toFixed(2)),
       ctoHours: Number(ctoHours.toFixed(2)),
+      specialDays,
     };
   } catch {
-    return { days: 0, workHours: 0, ctoHours: 0 };
+    return { days: 0, workHours: 0, ctoHours: 0, specialDays: 0 };
   }
+}
+
+function createInitialOfficeOrderForm() {
+  const today = new Date();
+  return {
+    memo_number: "",
+    subject: "",
+    description: "",
+    date_issued: format(today, "yyyy-MM-dd"),
+    valid_from: format(today, "yyyy-MM-dd"),
+    valid_until: format(addMonths(today, 12), "yyyy-MM-dd"),
+    ot_start_date: "",
+    ot_end_date: "",
+    ot_schedule_mode: "consecutive" as OtScheduleMode,
+    ot_dates: [] as string[],
+    ot_holiday_dates: [] as string[],
+    ot_weekdays: [1, 3, 5] as number[],
+    ot_start_time: "",
+    ot_end_time: "",
+    break_minutes: "0",
+    is_holiday: false,
+    is_active: true,
+    user_ids: [] as string[],
+  };
 }
 
 function isOrderValidOnDate(order: OfficeOrder, dateStr: string): boolean {
@@ -102,6 +233,7 @@ export default function CTOPage() {
     reason: "",
     isHoliday: false,
     office_order_id: "none",
+    selectedOtDates: [] as string[],
   });
   const [usedAllocationMode, setUsedAllocationMode] = useState<"auto" | "manual">("auto");
   const [manualOrderHours, setManualOrderHours] = useState<Record<string, string>>({});
@@ -120,22 +252,10 @@ export default function CTOPage() {
   const [officeOrders, setOfficeOrders] = useState<OfficeOrder[]>([]);
   const [isOfficeOrderModalOpen, setIsOfficeOrderModalOpen] = useState(false);
   const [editingOfficeOrder, setEditingOfficeOrder] = useState<OfficeOrder | null>(null);
-  const [officeOrderForm, setOfficeOrderForm] = useState({
-    memo_number: "",
-    subject: "",
-    description: "",
-    date_issued: format(new Date(), "yyyy-MM-dd"),
-    valid_from: format(new Date(), "yyyy-MM-dd"),
-    valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
-    ot_start_date: "",
-    ot_end_date: "",
-    ot_start_time: "",
-    ot_end_time: "",
-    break_minutes: "0",
-    is_holiday: false,
-    is_active: true,
-    user_ids: [] as string[],
-  });
+  const [officeOrderForm, setOfficeOrderForm] = useState(createInitialOfficeOrderForm);
+  const [otCalendarMonth, setOtCalendarMonth] = useState(new Date());
+  const [altHelperFrom, setAltHelperFrom] = useState(format(new Date(), "yyyy-MM-dd"));
+  const [altHelperTo, setAltHelperTo] = useState(format(addDays(new Date(), 6), "yyyy-MM-dd"));
 
   const fetchOfficeOrders = async () => {
     try {
@@ -213,12 +333,30 @@ export default function CTOPage() {
       return;
     }
 
-    if (modalType === 'earned' && formData.office_order_id !== "none") {
-      const selectedOO = officeOrders.find(oo => oo.id === formData.office_order_id);
-      if (selectedOO) {
+    const selectedEarnedOrder =
+      modalType === "earned" && formData.office_order_id !== "none"
+        ? officeOrders.find((oo) => oo.id === formData.office_order_id)
+        : undefined;
+    const orderHasExplicitDates = Boolean(
+      selectedEarnedOrder?.ot_dates && selectedEarnedOrder.ot_dates.length > 0
+    );
+
+    if (modalType === "earned" && selectedEarnedOrder) {
+      if (orderHasExplicitDates) {
+        if (formData.selectedOtDates.length === 0) {
+          toast.error("Please select at least one authorized OT date to log.");
+          return;
+        }
+        const todayStart = startOfDay(new Date());
+        const futureSelected = formData.selectedOtDates.find((d) => isAfter(parseISO(d), todayStart));
+        if (futureSelected) {
+          toast.error("Overtime earned dates cannot be in the future.");
+          return;
+        }
+      } else {
         const selectedDate = startOfDay(parseISO(formData.date));
-        const windowStart = startOfDay(parseISO(selectedOO.ot_start_date || selectedOO.valid_from));
-        const windowEnd = startOfDay(parseISO(selectedOO.ot_end_date || selectedOO.valid_until));
+        const windowStart = startOfDay(parseISO(selectedEarnedOrder.ot_start_date || selectedEarnedOrder.valid_from));
+        const windowEnd = startOfDay(parseISO(selectedEarnedOrder.ot_end_date || selectedEarnedOrder.valid_until));
 
         if (selectedDate < windowStart || selectedDate > windowEnd) {
           toast.error(`The selected start date must be between ${format(windowStart, 'MMM d, yyyy')} and ${format(windowEnd, 'MMM d, yyyy')} for the selected Office Order.`);
@@ -239,32 +377,37 @@ export default function CTOPage() {
       setIsSubmitting(true);
 
       const datesToSubmit: string[] = [];
-      let curr = parseISO(formData.date);
-      const end = formData.endDate ? parseISO(formData.endDate) : curr;
+      if (modalType === "earned" && orderHasExplicitDates) {
+        datesToSubmit.push(...normalizeIsoDates(formData.selectedOtDates));
+      } else {
+        let curr = parseISO(formData.date);
+        const end = formData.endDate ? parseISO(formData.endDate) : curr;
 
-      if (isAfter(curr, end)) {
-        toast.error("End date must be at or after start date");
-        setIsSubmitting(false);
-        return;
-      }
+        if (isAfter(curr, end)) {
+          toast.error("End date must be at or after start date");
+          setIsSubmitting(false);
+          return;
+        }
 
-      const todayStart = startOfDay(new Date());
-      if (modalType === "earned" && (isAfter(curr, todayStart) || isAfter(end, todayStart))) {
-        toast.error("Overtime earned dates cannot be in the future.");
-        setIsSubmitting(false);
-        return;
-      }
+        const todayStart = startOfDay(new Date());
+        if (modalType === "earned" && (isAfter(curr, todayStart) || isAfter(end, todayStart))) {
+          toast.error("Overtime earned dates cannot be in the future.");
+          setIsSubmitting(false);
+          return;
+        }
 
-      while (!isAfter(curr, end)) {
-        datesToSubmit.push(format(curr, "yyyy-MM-dd"));
-        curr = addDays(curr, 1);
+        while (!isAfter(curr, end)) {
+          datesToSubmit.push(format(curr, "yyyy-MM-dd"));
+          curr = addDays(curr, 1);
+        }
       }
 
       if (modalType === 'earned') {
+        const holidaySet = new Set(selectedEarnedOrder?.ot_holiday_dates || []);
         for (const d of datesToSubmit) {
           let submittedHours = formData.hours;
           const dayIsWeekend = isWeekend(parseISO(d));
-          if (dayIsWeekend || formData.isHoliday) {
+          if (dayIsWeekend || formData.isHoliday || holidaySet.has(d)) {
             submittedHours = String(Number((Number(formData.hours) * 1.5).toFixed(2)));
           }
 
@@ -368,6 +511,7 @@ export default function CTOPage() {
         reason: "",
         isHoliday: false,
         office_order_id: "none",
+        selectedOtDates: [],
       });
       setManualOrderHours({});
       fetchData(selectedUserId, true);
@@ -473,7 +617,14 @@ export default function CTOPage() {
     if (officeOrderForm.user_ids.length === 0) return toast.error("Please assign at least one employee");
     if (isAfter(parseISO(officeOrderForm.valid_from), parseISO(officeOrderForm.valid_until))) return toast.error("Valid From must be before Valid Until");
 
-    if (officeOrderForm.ot_start_date && officeOrderForm.ot_end_date) {
+    const mode = officeOrderForm.ot_schedule_mode;
+    const normalizedOtDates = mode === "consecutive" ? [] : normalizeIsoDates(officeOrderForm.ot_dates);
+
+    if (mode !== "consecutive" && normalizedOtDates.length === 0) {
+      return toast.error("Please select at least one overtime date for the chosen schedule type.");
+    }
+
+    if (mode === "consecutive" && officeOrderForm.ot_start_date && officeOrderForm.ot_end_date) {
       if (isAfter(parseISO(officeOrderForm.ot_start_date), parseISO(officeOrderForm.ot_end_date))) {
         return toast.error("OT End Date must be at or after OT Start Date");
       }
@@ -484,13 +635,33 @@ export default function CTOPage() {
       }
     }
 
+    const effectiveStartDate =
+      mode !== "consecutive" && normalizedOtDates.length > 0
+        ? normalizedOtDates[0]
+        : officeOrderForm.ot_start_date || null;
+    const effectiveEndDate =
+      mode !== "consecutive" && normalizedOtDates.length > 0
+        ? normalizedOtDates[normalizedOtDates.length - 1]
+        : officeOrderForm.ot_end_date || officeOrderForm.ot_start_date || null;
+
     const payload = {
-      ...officeOrderForm,
-      ot_start_date: officeOrderForm.ot_start_date || null,
-      ot_end_date: officeOrderForm.ot_end_date || officeOrderForm.ot_start_date || null,
+      memo_number: officeOrderForm.memo_number,
+      subject: officeOrderForm.subject,
+      description: officeOrderForm.description,
+      date_issued: officeOrderForm.date_issued,
+      valid_from: officeOrderForm.valid_from,
+      valid_until: officeOrderForm.valid_until,
+      ot_schedule_mode: mode,
+      ot_dates: mode !== "consecutive" ? normalizedOtDates : null,
+      ot_start_date: effectiveStartDate,
+      ot_end_date: effectiveEndDate,
       ot_start_time: officeOrderForm.ot_start_time || null,
       ot_end_time: officeOrderForm.ot_end_time || null,
       break_minutes: Number(officeOrderForm.break_minutes || 0),
+      is_holiday: officeOrderForm.is_holiday,
+      ot_holiday_dates: officeOrderForm.ot_holiday_dates.length > 0 ? normalizeIsoDates(officeOrderForm.ot_holiday_dates) : null,
+      is_active: officeOrderForm.is_active,
+      user_ids: officeOrderForm.user_ids,
     };
 
     try {
@@ -503,22 +674,7 @@ export default function CTOPage() {
         toast.success("Office order created successfully");
       }
       setEditingOfficeOrder(null);
-      setOfficeOrderForm({
-        memo_number: "",
-        subject: "",
-        description: "",
-        date_issued: format(new Date(), "yyyy-MM-dd"),
-        valid_from: format(new Date(), "yyyy-MM-dd"),
-        valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
-        ot_start_date: "",
-        ot_end_date: "",
-        ot_start_time: "",
-        ot_end_time: "",
-        break_minutes: "0",
-        is_holiday: false,
-        is_active: true,
-        user_ids: [],
-      });
+      setOfficeOrderForm(createInitialOfficeOrderForm());
       fetchOfficeOrders();
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, "Failed to save office order"));
@@ -927,21 +1083,25 @@ export default function CTOPage() {
                         nextStartTime && nextEndTime
                           ? calculateNetDailyHours(nextStartTime, nextEndTime, Number(nextBreak))
                           : 0;
+                      const todayStr = format(new Date(), "yyyy-MM-dd");
+                      const explicitDates = selectedOrder.ot_dates ? normalizeIsoDates(selectedOrder.ot_dates) : [];
+                      const eligiblePastDates = explicitDates.filter((d) => d <= todayStr);
 
                       setFormData((prev) => ({
                         ...prev,
                         office_order_id: val ?? "none",
                         reason: selectedOrder.subject || prev.reason,
-                        date: selectedOrder.ot_start_date ? selectedOrder.ot_start_date.split("T")[0] : prev.date,
-                        endDate: selectedOrder.ot_end_date ? selectedOrder.ot_end_date.split("T")[0] : "",
+                        date: explicitDates.length > 0 ? explicitDates[0] : (selectedOrder.ot_start_date ? selectedOrder.ot_start_date.split("T")[0] : prev.date),
+                        endDate: explicitDates.length > 0 ? "" : (selectedOrder.ot_end_date ? selectedOrder.ot_end_date.split("T")[0] : ""),
                         startTime: nextStartTime,
                         endTime: nextEndTime,
                         breakMinutes: nextBreak,
                         isHoliday: Boolean(selectedOrder.is_holiday),
                         hours: nextDailyHours > 0 ? nextDailyHours.toFixed(2) : prev.hours,
+                        selectedOtDates: eligiblePastDates,
                       }));
                     } else {
-                      setFormData((prev) => ({ ...prev, office_order_id: val ?? "none" }));
+                      setFormData((prev) => ({ ...prev, office_order_id: val ?? "none", selectedOtDates: [] }));
                     }
                   }}
                   required
@@ -965,13 +1125,14 @@ export default function CTOPage() {
                     {officeOrders.filter((oo) => oo.is_active).map((oo) => {
                       const validFrom = format(parseISO(oo.valid_from), 'MMM d, yyyy');
                       const validUntil = format(parseISO(oo.valid_until), 'MMM d, yyyy');
+                      const otLabel = formatOtScheduleSummary(oo);
                       return (
                         <SelectItem key={oo.id} value={oo.id} className="whitespace-normal break-words py-3 leading-tight border-b last:border-0 border-muted">
                           <span className="font-medium text-blue-700 block mb-0.5">{oo.memo_number ? `${oo.memo_number}` : 'MEMO'}</span>
                           <span className="block">{oo.subject}</span>
                           <span className="text-xs text-muted-foreground block mt-1">
-                            {oo.ot_start_date
-                              ? `OT: ${format(parseISO(oo.ot_start_date), 'MMM d')}${oo.ot_end_date && oo.ot_end_date !== oo.ot_start_date ? `–${format(parseISO(oo.ot_end_date), 'MMM d, yyyy')}` : ''}${oo.estimated_cto_hours ? ` • Max ${oo.estimated_cto_hours} CTO hrs` : ''}`
+                            {otLabel
+                              ? `OT: ${otLabel}${oo.estimated_cto_hours ? ` • Max ${oo.estimated_cto_hours} CTO hrs` : ''}`
                               : `Valid: ${validFrom} - ${validUntil}`}
                           </span>
                         </SelectItem>
@@ -987,11 +1148,12 @@ export default function CTOPage() {
                   if (!selectedOO) return null;
                   const logged = (selectedOO.user_balance?.earned_hours ?? 0) + (selectedOO.user_balance?.pending_earned_hours ?? 0);
                   const cap = selectedOO.estimated_cto_hours !== null && selectedOO.estimated_cto_hours !== undefined ? Number(selectedOO.estimated_cto_hours) : null;
+                  const otLabel = formatOtScheduleSummary(selectedOO);
                   return (
                     <div className="p-2.5 rounded-md bg-blue-50/70 border border-blue-100 text-xs text-blue-900 flex flex-wrap justify-between gap-2">
                       <span>
-                        {selectedOO.ot_start_date
-                          ? `Authorized OT: ${format(parseISO(selectedOO.ot_start_date), 'MMM d, yyyy')}${selectedOO.ot_end_date ? ` – ${format(parseISO(selectedOO.ot_end_date), 'MMM d, yyyy')}` : ''}`
+                        {otLabel
+                          ? `Authorized OT: ${otLabel}`
                           : `Order Window: ${format(parseISO(selectedOO.valid_from), 'MMM d, yyyy')} – ${format(parseISO(selectedOO.valid_until), 'MMM d, yyyy')}`}
                       </span>
                       {cap !== null && (
@@ -1004,27 +1166,103 @@ export default function CTOPage() {
                 })()}
               </div>
               )}
-            <div className="grid grid-cols-2 gap-4">
-              <div className="grid gap-2">
-                <Label>Start Date</Label>
-                <Input 
-                  type="date" 
-                  required 
-                  max={modalType === 'earned' ? format(new Date(), "yyyy-MM-dd") : undefined}
-                  value={formData.date}
-                  onChange={(e) => setFormData({...formData, date: e.target.value})}
-                />
-              </div>
-              <div className="grid gap-2">
-                <Label>End Date (Optional mass add)</Label>
-                <Input 
-                  type="date" 
-                  max={modalType === 'earned' ? format(new Date(), "yyyy-MM-dd") : undefined}
-                  value={formData.endDate}
-                  onChange={(e) => setFormData({...formData, endDate: e.target.value})}
-                />
-              </div>
-            </div>
+            {(() => {
+              const selectedOO = modalType === "earned" && formData.office_order_id !== "none"
+                ? officeOrders.find((oo) => oo.id === formData.office_order_id)
+                : undefined;
+              const explicitOtDates = selectedOO?.ot_dates ? normalizeIsoDates(selectedOO.ot_dates) : [];
+              if (modalType === "earned" && explicitOtDates.length > 0) {
+                const todayStr = format(new Date(), "yyyy-MM-dd");
+                const holidaySet = new Set(selectedOO?.ot_holiday_dates || []);
+                const eligibleDates = explicitOtDates.filter((d) => d <= todayStr);
+                return (
+                  <div className="grid gap-2 p-3 border rounded-md bg-muted/15">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label>Authorized OT Dates to Log ({formData.selectedOtDates.length} selected)</Label>
+                      <div className="flex gap-1.5">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-6 text-[11px] px-2"
+                          onClick={() => setFormData({ ...formData, selectedOtDates: eligibleDates })}
+                          disabled={eligibleDates.length === 0}
+                        >
+                          Select All Eligible
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 text-[11px] px-2"
+                          onClick={() => setFormData({ ...formData, selectedOtDates: [] })}
+                        >
+                          Clear
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {explicitOtDates.map((d) => {
+                        const isFuture = d > todayStr;
+                        const checked = formData.selectedOtDates.includes(d);
+                        const isSpec = isWeekend(parseISO(d)) || formData.isHoliday || holidaySet.has(d);
+                        return (
+                          <button
+                            key={d}
+                            type="button"
+                            disabled={isFuture}
+                            onClick={() => {
+                              const next = checked
+                                ? formData.selectedOtDates.filter((item) => item !== d)
+                                : normalizeIsoDates([...formData.selectedOtDates, d]);
+                              setFormData({ ...formData, selectedOtDates: next });
+                            }}
+                            className={`px-2.5 py-1 rounded-md border text-xs transition-colors flex items-center gap-1.5 ${
+                              isFuture
+                                ? "bg-muted/40 text-muted-foreground opacity-50 cursor-not-allowed"
+                                : checked
+                                ? "bg-blue-600 text-white border-blue-600"
+                                : "bg-background hover:bg-muted/50 border-input"
+                            }`}
+                          >
+                            <span>{format(parseISO(d), "EEE, MMM d")}</span>
+                            <span className={`text-[10px] px-1 rounded ${checked ? "bg-blue-500 text-white" : "bg-muted text-muted-foreground"}`}>
+                              {isFuture ? "upcoming" : isSpec ? "1.5x" : "1.0x"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {eligibleDates.length === 0 && (
+                      <p className="text-xs text-amber-700">All scheduled OT dates under this Office Order are still in the future.</p>
+                    )}
+                  </div>
+                );
+              }
+              return (
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="grid gap-2">
+                    <Label>Start Date</Label>
+                    <Input 
+                      type="date" 
+                      required 
+                      max={modalType === 'earned' ? format(new Date(), "yyyy-MM-dd") : undefined}
+                      value={formData.date}
+                      onChange={(e) => setFormData({...formData, date: e.target.value})}
+                    />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label>End Date (Optional mass add)</Label>
+                    <Input 
+                      type="date" 
+                      max={modalType === 'earned' ? format(new Date(), "yyyy-MM-dd") : undefined}
+                      value={formData.endDate}
+                      onChange={(e) => setFormData({...formData, endDate: e.target.value})}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
 
             {modalType === 'earned' && (
               <label className="flex items-start gap-3 cursor-pointer group p-3 border rounded-md bg-muted/20 hover:bg-muted/30 transition-colors mt-2">
@@ -1042,13 +1280,19 @@ export default function CTOPage() {
             )}
 
             {modalType === 'earned' && (() => {
+              const selectedOO = formData.office_order_id !== "none"
+                ? officeOrders.find((oo) => oo.id === formData.office_order_id)
+                : undefined;
+              const explicitSelected = selectedOO?.ot_dates?.length ? formData.selectedOtDates : undefined;
               const isWeekendDay = formData.date ? isWeekend(parseISO(formData.date)) : false;
               const isSpecialDay = isWeekendDay || formData.isHoliday;
               const preview = calculateCtoPreview(
                 formData.date,
                 formData.endDate,
                 Number(formData.hours || 0),
-                formData.isHoliday
+                formData.isHoliday,
+                explicitSelected,
+                selectedOO?.ot_holiday_dates || undefined
               );
 
               return (
@@ -1688,56 +1932,424 @@ export default function CTOPage() {
 
                 {/* Overtime Schedule & Accumulated Hours */}
                 <div className="p-3 rounded-md border bg-muted/15 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Overtime Schedule & Credit Calculation</Label>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Overtime Schedule & Credit Calculation
+                    </Label>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="grid gap-1.5">
-                      <Label className="text-xs">OT Start Date</Label>
-                      <Input
-                        type="date"
-                        value={officeOrderForm.ot_start_date}
-                        onChange={(e) => {
-                          const startD = e.target.value;
+
+                  {/* Schedule Type Select */}
+                  <div className="grid gap-1.5">
+                    <Label className="text-xs">Schedule Type</Label>
+                    <Select
+                      value={officeOrderForm.ot_schedule_mode}
+                      onValueChange={(val) => {
+                        const nextMode = (val || "consecutive") as OtScheduleMode;
+                        let nextDates = officeOrderForm.ot_dates;
+                        if (nextMode === "weekly_pattern") {
+                          const startD = officeOrderForm.ot_start_date || officeOrderForm.valid_from;
                           const endD = officeOrderForm.ot_end_date || startD;
-                          let validUntil = officeOrderForm.valid_until;
-                          if (endD) {
-                            try {
-                              validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
-                            } catch {}
-                          }
+                          nextDates = generateDatesByWeekdays(startD, endD, officeOrderForm.ot_weekdays);
                           setOfficeOrderForm({
                             ...officeOrderForm,
+                            ot_schedule_mode: nextMode,
                             ot_start_date: startD,
-                            ot_end_date: officeOrderForm.ot_end_date || startD,
-                            valid_from: startD || officeOrderForm.valid_from,
-                            valid_until: validUntil,
-                          });
-                        }}
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label className="text-xs">OT End Date</Label>
-                      <Input
-                        type="date"
-                        value={officeOrderForm.ot_end_date}
-                        onChange={(e) => {
-                          const endD = e.target.value;
-                          let validUntil = officeOrderForm.valid_until;
-                          if (endD) {
-                            try {
-                              validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
-                            } catch {}
-                          }
-                          setOfficeOrderForm({
-                            ...officeOrderForm,
                             ot_end_date: endD,
-                            valid_until: validUntil,
+                            ot_dates: nextDates,
                           });
-                        }}
-                      />
-                    </div>
+                          return;
+                        }
+                        if (nextMode === "custom_dates" && nextDates.length === 0 && officeOrderForm.ot_start_date) {
+                          nextDates = generateAlternatingDates(
+                            officeOrderForm.ot_start_date,
+                            officeOrderForm.ot_end_date || officeOrderForm.ot_start_date
+                          );
+                        }
+                        setOfficeOrderForm({
+                          ...officeOrderForm,
+                          ot_schedule_mode: nextMode,
+                          ot_dates: nextMode === "consecutive" ? [] : nextDates,
+                        });
+                      }}
+                    >
+                      <SelectTrigger className="w-full h-9 text-xs">
+                        <SelectValue placeholder="Select schedule type">
+                          {officeOrderForm.ot_schedule_mode === "consecutive"
+                            ? "Consecutive Date Range (Every Day)"
+                            : officeOrderForm.ot_schedule_mode === "custom_dates"
+                              ? "Alternating / Custom Dates (Pick Dates)"
+                              : "Days of Week Pattern (MWF, Weekends, etc.)"}
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectContent alignItemWithTrigger={false}>
+                        <SelectItem value="consecutive">Consecutive Date Range (Every Day)</SelectItem>
+                        <SelectItem value="custom_dates">Alternating / Custom Dates (Pick Dates)</SelectItem>
+                        <SelectItem value="weekly_pattern">Days of Week Pattern (MWF, Weekends, etc.)</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
+
+                  {officeOrderForm.ot_schedule_mode === "consecutive" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">OT Start Date</Label>
+                        <Input
+                          type="date"
+                          value={officeOrderForm.ot_start_date}
+                          onChange={(e) => {
+                            const startD = e.target.value;
+                            const endD = officeOrderForm.ot_end_date || startD;
+                            let validUntil = officeOrderForm.valid_until;
+                            if (endD) {
+                              try {
+                                validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
+                              } catch {}
+                            }
+                            setOfficeOrderForm({
+                              ...officeOrderForm,
+                              ot_start_date: startD,
+                              ot_end_date: officeOrderForm.ot_end_date || startD,
+                              valid_from: startD || officeOrderForm.valid_from,
+                              valid_until: validUntil,
+                            });
+                          }}
+                        />
+                      </div>
+                      <div className="grid gap-1.5">
+                        <Label className="text-xs">OT End Date</Label>
+                        <Input
+                          type="date"
+                          value={officeOrderForm.ot_end_date}
+                          onChange={(e) => {
+                            const endD = e.target.value;
+                            let validUntil = officeOrderForm.valid_until;
+                            if (endD) {
+                              try {
+                                validUntil = format(addMonths(parseISO(endD), 12), "yyyy-MM-dd");
+                              } catch {}
+                            }
+                            setOfficeOrderForm({
+                              ...officeOrderForm,
+                              ot_end_date: endD,
+                              valid_until: validUntil,
+                            });
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {officeOrderForm.ot_schedule_mode === "custom_dates" && (() => {
+                    const monthStart = startOfMonth(otCalendarMonth);
+                    const monthEnd = endOfMonth(monthStart);
+                    const calStart = startOfWeek(monthStart);
+                    const calEnd = endOfWeek(monthEnd);
+                    const calDays = eachDayOfInterval({ start: calStart, end: calEnd });
+                    const selectedSet = new Set(officeOrderForm.ot_dates);
+
+                    const applyDatesUpdate = (rawDates: string[]) => {
+                      const sorted = normalizeIsoDates(rawDates);
+                      let validFrom = officeOrderForm.valid_from;
+                      let validUntil = officeOrderForm.valid_until;
+                      if (sorted.length > 0) {
+                        validFrom = sorted[0];
+                        try {
+                          validUntil = format(addMonths(parseISO(sorted[sorted.length - 1]), 12), "yyyy-MM-dd");
+                        } catch {}
+                      }
+                      setOfficeOrderForm({
+                        ...officeOrderForm,
+                        ot_dates: sorted,
+                        ot_start_date: sorted[0] || "",
+                        ot_end_date: sorted[sorted.length - 1] || "",
+                        ot_holiday_dates: officeOrderForm.ot_holiday_dates.filter((d) => sorted.includes(d)),
+                        valid_from: validFrom,
+                        valid_until: validUntil,
+                      });
+                    };
+
+                    return (
+                      <div className="space-y-2.5">
+                        {/* Quick Alternating Generator */}
+                        <div className="p-2 rounded border bg-background/70 space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-muted-foreground">Quick Alternating Fill</span>
+                            {officeOrderForm.ot_dates.length > 0 && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-5 px-1.5 text-[11px] text-red-600 hover:text-red-700"
+                                onClick={() => applyDatesUpdate([])}
+                              >
+                                Clear Dates
+                              </Button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-[1fr_1fr_auto] gap-1.5 items-end">
+                            <div>
+                              <Label className="text-[10px] text-muted-foreground">From</Label>
+                              <Input
+                                type="date"
+                                className="h-8 text-xs"
+                                value={altHelperFrom}
+                                onChange={(e) => setAltHelperFrom(e.target.value)}
+                              />
+                            </div>
+                            <div>
+                              <Label className="text-[10px] text-muted-foreground">To</Label>
+                              <Input
+                                type="date"
+                                className="h-8 text-xs"
+                                value={altHelperTo}
+                                onChange={(e) => setAltHelperTo(e.target.value)}
+                              />
+                            </div>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 text-xs px-2.5"
+                              onClick={() => {
+                                const generated = generateAlternatingDates(altHelperFrom, altHelperTo);
+                                if (generated.length === 0) {
+                                  toast.error("Check From / To dates for alternating fill.");
+                                  return;
+                                }
+                                applyDatesUpdate([...officeOrderForm.ot_dates, ...generated]);
+                              }}
+                            >
+                              Every Other Day
+                            </Button>
+                          </div>
+                        </div>
+
+                        {/* Interactive Calendar Multi-Picker */}
+                        <div className="border rounded-md bg-background p-2.5">
+                          <div className="flex items-center justify-between mb-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-6 w-6"
+                              onClick={() => setOtCalendarMonth(subMonths(otCalendarMonth, 1))}
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </Button>
+                            <span className="text-xs font-semibold">{format(otCalendarMonth, "MMMM yyyy")}</span>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-6 w-6"
+                              onClick={() => setOtCalendarMonth(addMonths(otCalendarMonth, 1))}
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </Button>
+                          </div>
+                          <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-medium text-muted-foreground mb-1">
+                            {WEEKDAY_OPTIONS.map((w) => (
+                              <div key={w.day}>{w.label}</div>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-7 gap-1">
+                            {calDays.map((day) => {
+                              const dateStr = format(day, "yyyy-MM-dd");
+                              const inMonth = isSameMonth(day, monthStart);
+                              const isSelected = selectedSet.has(dateStr);
+                              return (
+                                <button
+                                  key={dateStr}
+                                  type="button"
+                                  onClick={() => {
+                                    const next = isSelected
+                                      ? officeOrderForm.ot_dates.filter((d) => d !== dateStr)
+                                      : [...officeOrderForm.ot_dates, dateStr];
+                                    applyDatesUpdate(next);
+                                  }}
+                                  className={`h-7 rounded text-xs transition-colors flex items-center justify-center ${
+                                    isSelected
+                                      ? "bg-blue-600 text-white font-semibold hover:bg-blue-700"
+                                      : inMonth
+                                      ? "hover:bg-muted text-foreground"
+                                      : "text-muted-foreground/40 hover:bg-muted/40"
+                                  }`}
+                                >
+                                  {format(day, "d")}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {officeOrderForm.ot_schedule_mode === "weekly_pattern" && (() => {
+                    const syncPatternDates = (startD: string, endD: string, weekdays: number[]) => {
+                      const generated = generateDatesByWeekdays(startD, endD, weekdays);
+                      let validFrom = officeOrderForm.valid_from;
+                      let validUntil = officeOrderForm.valid_until;
+                      if (generated.length > 0) {
+                        validFrom = generated[0];
+                        try {
+                          validUntil = format(addMonths(parseISO(generated[generated.length - 1]), 12), "yyyy-MM-dd");
+                        } catch {}
+                      }
+                      setOfficeOrderForm({
+                        ...officeOrderForm,
+                        ot_start_date: startD,
+                        ot_end_date: endD,
+                        ot_weekdays: weekdays,
+                        ot_dates: generated,
+                        ot_holiday_dates: officeOrderForm.ot_holiday_dates.filter((d) => generated.includes(d)),
+                        valid_from: validFrom,
+                        valid_until: validUntil,
+                      });
+                    };
+
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="grid gap-1.5">
+                            <Label className="text-xs">Pattern Start Date</Label>
+                            <Input
+                              type="date"
+                              value={officeOrderForm.ot_start_date}
+                              onChange={(e) => syncPatternDates(e.target.value, officeOrderForm.ot_end_date || e.target.value, officeOrderForm.ot_weekdays)}
+                            />
+                          </div>
+                          <div className="grid gap-1.5">
+                            <Label className="text-xs">Pattern End Date</Label>
+                            <Input
+                              type="date"
+                              value={officeOrderForm.ot_end_date}
+                              onChange={(e) => syncPatternDates(officeOrderForm.ot_start_date, e.target.value, officeOrderForm.ot_weekdays)}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <Label className="text-xs">Days of Week</Label>
+                            <div className="flex flex-wrap gap-1">
+                              {[
+                                { label: "MWF", days: [1, 3, 5] },
+                                { label: "TThS", days: [2, 4, 6] },
+                                { label: "Weekdays", days: [1, 2, 3, 4, 5] },
+                                { label: "Weekends", days: [0, 6] },
+                              ].map((preset) => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => syncPatternDates(officeOrderForm.ot_start_date, officeOrderForm.ot_end_date || officeOrderForm.ot_start_date, preset.days)}
+                                  className="px-2 py-0.5 text-[10px] rounded border bg-background hover:bg-muted transition-colors"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-7 gap-1">
+                            {WEEKDAY_OPTIONS.map((w) => {
+                              const active = officeOrderForm.ot_weekdays.includes(w.day);
+                              return (
+                                <button
+                                  key={w.day}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextDays = active
+                                      ? officeOrderForm.ot_weekdays.filter((d) => d !== w.day)
+                                      : [...officeOrderForm.ot_weekdays, w.day].sort((a, b) => a - b);
+                                    syncPatternDates(
+                                      officeOrderForm.ot_start_date,
+                                      officeOrderForm.ot_end_date || officeOrderForm.ot_start_date,
+                                      nextDays
+                                    );
+                                  }}
+                                  className={`py-1.5 rounded text-xs font-medium border transition-colors ${
+                                    active
+                                      ? "bg-blue-600 text-white border-blue-600"
+                                      : "bg-background hover:bg-muted text-muted-foreground"
+                                  }`}
+                                >
+                                  {w.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Selected Dates Chips (shown for alternating/custom and weekly pattern) */}
+                  {officeOrderForm.ot_schedule_mode !== "consecutive" && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span>Selected OT Dates ({officeOrderForm.ot_dates.length})</span>
+                        <span>Tap ★ on a weekday to mark Holiday (1.5x)</span>
+                      </div>
+                      {officeOrderForm.ot_dates.length === 0 ? (
+                        <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-1.5">
+                          Pick dates on the calendar or select a range and pattern above.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-1.5 border rounded bg-background/60">
+                          {officeOrderForm.ot_dates.map((d) => {
+                            const parsed = parseISO(d);
+                            const wknd = isWeekend(parsed);
+                            const isPerDateHoliday = officeOrderForm.ot_holiday_dates.includes(d);
+                            const isSpecial = wknd || officeOrderForm.is_holiday || isPerDateHoliday;
+                            return (
+                              <span
+                                key={d}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${
+                                  isSpecial
+                                    ? "bg-amber-50 text-amber-900 border-amber-200"
+                                    : "bg-blue-50 text-blue-900 border-blue-200"
+                                }`}
+                              >
+                                <span>{format(parsed, "MMM d")} ({format(parsed, "EEE")})</span>
+                                {!wknd && !officeOrderForm.is_holiday && (
+                                  <button
+                                    type="button"
+                                    title={isPerDateHoliday ? "Unmark Holiday (currently 1.5x)" : "Mark as Holiday (1.5x)"}
+                                    onClick={() => {
+                                      const nextHolidays = isPerDateHoliday
+                                        ? officeOrderForm.ot_holiday_dates.filter((h) => h !== d)
+                                        : [...officeOrderForm.ot_holiday_dates, d];
+                                      setOfficeOrderForm({ ...officeOrderForm, ot_holiday_dates: nextHolidays });
+                                    }}
+                                    className={`hover:scale-110 transition-transform ${isPerDateHoliday ? "text-amber-600" : "text-muted-foreground/50 hover:text-amber-600"}`}
+                                  >
+                                    <Star className={`w-3 h-3 ${isPerDateHoliday ? "fill-amber-500" : ""}`} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${d}`}
+                                  onClick={() => {
+                                    const nextDates = officeOrderForm.ot_dates.filter((item) => item !== d);
+                                    setOfficeOrderForm({
+                                      ...officeOrderForm,
+                                      ot_dates: nextDates,
+                                      ot_holiday_dates: officeOrderForm.ot_holiday_dates.filter((h) => h !== d),
+                                      ot_start_date: nextDates[0] || "",
+                                      ot_end_date: nextDates[nextDates.length - 1] || "",
+                                    });
+                                  }}
+                                  className="hover:text-red-600"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="grid grid-cols-3 gap-2">
                     <div className="grid gap-1.5">
                       <Label className="text-xs">Start Time</Label>
@@ -1789,7 +2401,7 @@ export default function CTOPage() {
                       checked={officeOrderForm.is_holiday}
                       onChange={(e) => setOfficeOrderForm({ ...officeOrderForm, is_holiday: e.target.checked })}
                     />
-                    <span>Holiday OT (1.5x multiplier on weekdays)</span>
+                    <span>All selected weekdays are Holiday OT (1.5x multiplier)</span>
                   </label>
 
                   {(() => {
@@ -1802,14 +2414,19 @@ export default function CTOPage() {
                       officeOrderForm.ot_start_date,
                       officeOrderForm.ot_end_date || officeOrderForm.ot_start_date,
                       dailyNet,
-                      officeOrderForm.is_holiday
+                      officeOrderForm.is_holiday,
+                      officeOrderForm.ot_schedule_mode !== "consecutive" ? officeOrderForm.ot_dates : undefined,
+                      officeOrderForm.ot_holiday_dates
                     );
                     if (preview.days <= 0 || preview.ctoHours <= 0) return null;
                     return (
                       <div className="p-2.5 rounded bg-blue-50 border border-blue-100 text-xs text-blue-900 space-y-1">
                         <div className="flex justify-between">
                           <span>Net Work Hours / Day:</span>
-                          <span className="font-medium">{dailyNet} hrs ({preview.days} day{preview.days > 1 ? "s" : ""})</span>
+                          <span className="font-medium">
+                            {dailyNet} hrs ({preview.days} day{preview.days > 1 ? "s" : ""}
+                            {preview.specialDays > 0 ? ` · ${preview.specialDays} at 1.5x` : ""})
+                          </span>
                         </div>
                         <div className="flex justify-between font-semibold text-blue-950 border-t border-blue-200/60 pt-1">
                           <span>Accumulated CTO Credits:</span>
@@ -1860,22 +2477,7 @@ export default function CTOPage() {
                       variant="ghost" 
                       onClick={() => {
                         setEditingOfficeOrder(null);
-                        setOfficeOrderForm({
-                          memo_number: "",
-                          subject: "",
-                          description: "",
-                          date_issued: format(new Date(), "yyyy-MM-dd"),
-                          valid_from: format(new Date(), "yyyy-MM-dd"),
-                          valid_until: format(addMonths(new Date(), 12), "yyyy-MM-dd"),
-                          ot_start_date: "",
-                          ot_end_date: "",
-                          ot_start_time: "",
-                          ot_end_time: "",
-                          break_minutes: "0",
-                          is_holiday: false,
-                          is_active: true,
-                          user_ids: [],
-                        });
+                        setOfficeOrderForm(createInitialOfficeOrderForm());
                       }}
                     >
                       Cancel Edit
@@ -1905,10 +2507,9 @@ export default function CTOPage() {
                         <div>
                           <h4 className="font-medium text-sm leading-tight mb-1">{oo.memo_number ? `${oo.memo_number}: ` : ''}{oo.subject}</h4>
                           <p className="text-xs text-muted-foreground mb-1">Valid: {format(parseISO(oo.valid_from), 'MMM d, yyyy')} - {format(parseISO(oo.valid_until), 'MMM d, yyyy')}</p>
-                          {oo.ot_start_date && (
+                          {formatOtScheduleSummary(oo) && (
                             <p className="text-[11px] font-medium text-blue-700 mb-2">
-                              OT: {format(parseISO(oo.ot_start_date), 'MMM d, yyyy')}
-                              {oo.ot_end_date && oo.ot_end_date !== oo.ot_start_date ? ` – ${format(parseISO(oo.ot_end_date), 'MMM d, yyyy')}` : ''}
+                              OT: {formatOtScheduleSummary(oo)}
                               {oo.ot_start_time && oo.ot_end_time ? ` (${oo.ot_start_time.slice(0, 5)}–${oo.ot_end_time.slice(0, 5)})` : ''}
                               {oo.estimated_cto_hours ? ` • ${oo.estimated_cto_hours} CTO hrs` : ''}
                             </p>
@@ -1938,6 +2539,14 @@ export default function CTOPage() {
                           className="h-6 w-6"
                           onClick={() => {
                             setEditingOfficeOrder(oo);
+                            const existingDates = oo.ot_dates ? normalizeIsoDates(oo.ot_dates) : [];
+                            const existingMode = (oo.ot_schedule_mode || (existingDates.length > 0 ? "custom_dates" : "consecutive")) as OtScheduleMode;
+                            const inferredWeekdays = existingDates.length > 0
+                              ? Array.from(new Set(existingDates.map((d) => parseISO(d).getDay()))).sort((a, b) => a - b)
+                              : [1, 3, 5];
+                            if (existingDates.length > 0) {
+                              setOtCalendarMonth(parseISO(existingDates[0]));
+                            }
                             setOfficeOrderForm({
                               memo_number: oo.memo_number || "",
                               subject: oo.subject,
@@ -1947,6 +2556,10 @@ export default function CTOPage() {
                               valid_until: oo.valid_until.split('T')[0],
                               ot_start_date: oo.ot_start_date ? oo.ot_start_date.split('T')[0] : "",
                               ot_end_date: oo.ot_end_date ? oo.ot_end_date.split('T')[0] : "",
+                              ot_schedule_mode: existingMode,
+                              ot_dates: existingDates,
+                              ot_holiday_dates: oo.ot_holiday_dates ? normalizeIsoDates(oo.ot_holiday_dates) : [],
+                              ot_weekdays: inferredWeekdays,
                               ot_start_time: oo.ot_start_time ? oo.ot_start_time.slice(0, 5) : "",
                               ot_end_time: oo.ot_end_time ? oo.ot_end_time.slice(0, 5) : "",
                               break_minutes: String(oo.break_minutes ?? 0),
