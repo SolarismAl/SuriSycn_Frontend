@@ -915,8 +915,8 @@ export default function CTOPage() {
               {modalType === 'earned' && (
               <div className="grid gap-2">
                 <Label>Charge to Office Order / Memorandum <span className="text-red-500">*</span></Label>
-                <Select 
-                  value={formData.office_order_id === "none" ? undefined : formData.office_order_id} 
+                <Select
+                  value={formData.office_order_id === "none" ? null : formData.office_order_id}
                   onValueChange={(val) => {
                     const selectedOrder = officeOrders.find(oo => oo.id === val);
                     if (selectedOrder) {

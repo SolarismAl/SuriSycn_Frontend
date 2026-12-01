@@ -1,11 +1,16 @@
 import axios from "axios";
 import { useAuthStore } from "@/store/auth-store";
 
-// Use an environment variable for the backend API URL, or fallback to local dev backend
-const baseURL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000/api/v1";
+const defaultBackendOrigin =
+  process.env.NODE_ENV === "production"
+    ? "https://surisync-backend.onrender.com"
+    : "http://127.0.0.1:8000";
+
+// Use an environment variable for the backend API URL, or fallback based on environment
+const baseURL = process.env.NEXT_PUBLIC_API_URL || `${defaultBackendOrigin}/api/v1`;
 
 export const getAppUrl = () => {
-  return process.env.NEXT_PUBLIC_BACKEND_URL || "http://127.0.0.1:8000";
+  return process.env.NEXT_PUBLIC_BACKEND_URL || defaultBackendOrigin;
 };
 
 export const api = axios.create({
