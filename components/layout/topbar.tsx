@@ -188,6 +188,10 @@ export function Topbar({ setSidebarOpen }: { setSidebarOpen?: (open: boolean) =>
                     </CommandItem>
                     {isAdminOrManager && (
                       <>
+                        <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/office-orders"))}>
+                          <FileText className="mr-2 h-4 w-4" />
+                          <span>Office Orders</span>
+                        </CommandItem>
                         <CommandItem onSelect={() => runCommand(() => router.push("/dashboard/directory"))}>
                           <Users className="mr-2 h-4 w-4" />
                           <span>User Directory</span>

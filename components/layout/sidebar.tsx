@@ -15,6 +15,7 @@ import {
   LogOut,
   BarChart,
   Clock,
+  FileText,
 } from "lucide-react";
 import { useAuthStore } from "@/store/auth-store";
 import { api } from "@/lib/axios";
@@ -62,6 +63,12 @@ const allNavItems: NavItem[] = [
     label: "Time Off",
     href: "/dashboard/cto",
     // visible to everyone
+  },
+  {
+    icon: FileText,
+    label: "Office Orders",
+    href: "/dashboard/office-orders",
+    roles: ["admin", "manager"],
   },
   // {
   //   icon: FileText,
